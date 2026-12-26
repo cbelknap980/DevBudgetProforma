@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Development Budget and Pro-forma</title>
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=1.0.0">
+<link rel="stylesheet" href="styles.css?v=1.0.0">
+</head>
+<body>
+<div id="startup" class="startup">
+  <h1>The app could not start</h1>
+  <p id="startup-why">The app's files did not load.</p>
+  <p id="startup-help">Reload the page. If it still fails, tell Claude what this screen says.</p>
+  <button type="button" id="startup-reload">Reload</button>
+</div>
+<div id="connect" class="startup" hidden>
+  <h1>Connect the app to your numbers</h1>
+  <p>This page holds no figures. Yours are kept in your private GitHub repo <b id="connect-repo"></b>. Paste the read-only access key for that repo once and it is saved in this browser on this computer. Nothing is sent to anyone else.</p>
+  <label for="connect-key">Access key</label>
+  <input id="connect-key" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_...">
+  <button type="button" id="connect-go">Connect</button>
+  <button type="button" id="connect-reload" class="plain">Reload</button>
+  <p id="connect-why" class="why" role="alert"></p>
+  <details>
+    <summary>How to make an access key</summary>
+    <ol>
+      <li>Sign in to GitHub and open <b>github.com/settings/personal-access-tokens/new</b>.</li>
+      <li>Give it a name you will recognize and pick an end date.</li>
+      <li>Under Repository access choose <b>Only select repositories</b> and pick the repo named above, and no other.</li>
+      <li>Under Permissions, Repository permissions, set <b>Contents</b> to <b>Read-only</b>.</li>
+      <li>Generate the token, copy it, and paste it here. Never paste it into a chat.</li>
+    </ol>
+  </details>
+</div>
+<div id="app" hidden></div>
+<script src="guard.js?v=1.0.0"></script>
+<script src="version.js?v=1.0.0"></script>
+<script src="site.js?v=1.0.0"></script>
+<script src="core.js?v=1.0.0"></script>
+<script src="store.js?v=1.0.0"></script>
+<script src="proforma.js?v=1.0.0"></script>
+<script src="deal.js?v=1.0.0"></script>
+<script src="charts.js?v=1.0.0"></script>
+<script src="ui.js?v=1.0.0"></script>
+<script src="tabs-money.js?v=1.0.0"></script>
+<script src="tabs-schedule.js?v=1.0.0"></script>
+<script src="tabs-proforma.js?v=1.0.0"></script>
+<script src="tabs-deal.js?v=1.0.0"></script>
+<script src="tabs-info.js?v=1.0.0"></script>
+<script src="app.js?v=1.0.0"></script>
+<script src="start.js?v=1.0.0"></script>
+</body>
+</html>

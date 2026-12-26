@@ -1,0 +1,312 @@
+/* The pro-forma engine for a project under construction. Pure functions, no page access, tested in tests/proforma.test.js.
+   It works a case month by month: loan first, then cash calls, then the sale and the split. The builder has its own
+   version of the money part (builder/proforma.py). The two are written apart and must agree within one cent.
+   Money is carried unrounded in dollars and rounded once, at the end, to whole cents.
+
+   model     the money plan month by month (model-monthly.json, carried in the data file)
+   settings  what the app knows that the money plan does not: price, cost of sale, expected cost less budget, land value
+   kase      { price_change, hard_add, cost_scale, months }  */
+(function (root) {
+  "use strict";
+  var LOAN_GROUPS = ["hard", "soft", "contingency"], OWNER_GROUPS = ["acquisition", "predev"];
+
+  function CaseError(message) { this.message = message; this.caseError = true; }
+
+  /** Dollars to whole cents, halves away from zero. */
+  function roundCents(x) { var r = Math.floor(Math.abs(x) * 100 + 0.5 + 1e-7); return x < 0 ? -r : r; }
+  function sum(a) { var t = 0; for (var i = 0; i < a.length; i++) t += a[i]; return t; }
+  function zeros(n) { var a = []; for (var i = 0; i < n; i++) a.push(0); return a; }
+
+  /** The index of the month a date falls in. Dates are month ends. */
+  function monthOf(dates, iso) {
+    var key = iso.slice(0, 7);
+    for (var i = 0; i < dates.length; i++) if (dates[i].slice(0, 7) === key) return i;
+    return iso < dates[0] ? 0 : dates.length - 1;
+  }
+
+  /** Where a change in cost lands in time: over the months after `now` through `end`, in proportion to what is still planned. */
+  function spreadChange(plan, amount, now, end) {
+    var out = zeros(plan.length), m, left = 0;
+    if (!amount) return out;
+    for (m = now + 1; m <= end; m++) left += Math.max(0, plan[m]);
+    if (amount < 0 && -amount > left + 0.005) throw new CaseError("more than is left to spend");
+    if (left <= 0) { out[now] = amount; return out; }
+    for (m = now + 1; m <= end; m++) out[m] = amount * Math.max(0, plan[m]) / left;
+    return out;
+  }
+
+  function loanCost(model) {
+    var n = model.dates.length, out = zeros(n);
+    LOAN_GROUPS.forEach(function (g) { for (var m = 0; m < n; m++) out[m] += model.costs[g][m]; });
+    return out;
+  }
+  function ownerCost(model) {
+    var n = model.dates.length, out = zeros(n);
+    OWNER_GROUPS.forEach(function (g) { for (var m = 0; m < n; m++) out[m] += model.costs[g][m]; });
+    return out;
+  }
+
+  /** Loan first: each month's cost is drawn from the loan until it is used up, and only then called. */
+  function run(model, cost, saleMonth, fixedInterest) {
+    var loan = model.loan, start = loan.start_month, rate = loan.rate, n = model.dates.length;
+    var calls = zeros(n), draws = zeros(n), interest = zeros(n), room = 0, balance = 0;
+    for (var m = 0; m <= saleMonth; m++) {
+      if (m < start) { calls[m] = cost[m]; continue; }
+      if (m === start) room = loan.amount;
+      interest[m] = fixedInterest ? fixedInterest[m] : balance * rate / 12;
+      var need = cost[m] + interest[m] + (m === start ? loan.fee + loan.cash_out : 0);
+      var draw = Math.min(need, room);
+      room -= draw; balance += draw;
+      draws[m] = draw; calls[m] = need - draw;
+    }
+    return { calls: calls, draws: draws, interest: interest, balance: balance };
+  }
+
+  /** Interest by month on the money plan's own costs: the workbook's base schedule. */
+  function baseInterest(model) { return run(model, loanCost(model), model.sale.month, null).interest; }
+
+  /** What a case changes, from its line in the rules file and the what-if buttons: { price_change, hard_add, months, listing_months }.
+   *  A later-sale step adds its months to the ones the case already has. The listing moves too only when the whole finish does. */
+  function caseOf(model, c, what) {
+    what = what || {};
+    return { price_change: c.price_change || 0, hard_add: (c.hard_change || 0) * model.totals.hard + (what.hard || 0) * model.steps.hard,
+      months: (c.months || 0) + (what.months || 0), listing_months: what.listing ? (what.months || 0) : 0 };
+  }
+
+  /** One case, unrounded. rule "excel" holds interest at the base schedule and adds a month of interest on the full loan
+   *  for each month the sale moves later; rule "full" works interest out every month from the loan balance. */
+  function runCase(model, settings, kase, rule) {
+    kase = kase || {};
+    var dates = model.dates, costs = model.costs, loan = model.loan, n = dates.length, m;
+    var sale0 = model.sale.month, months = kase.months || 0, sale = sale0 + months;
+    if (sale >= n) throw new CaseError("the sale would fall after the last month of the money plan");
+    var now = settings.now_month, end = model.months.construction_end;
+    var cost = loanCost(model), owned = ownerCost(model), added = zeros(n);
+    added[now] += settings.cost_delta || 0;
+    var hard = spreadChange(costs.hard, kase.hard_add || 0, now, end);
+    for (m = 0; m < n; m++) added[m] += hard[m];
+    if (kase.cost_scale) {
+      LOAN_GROUPS.forEach(function (g) {
+        var part = spreadChange(costs[g], kase.cost_scale * sum(costs[g]), now, end);
+        for (var i = 0; i < n; i++) added[i] += part[i];
+      });
+    }
+    var fixedSaleCost = settings.fixed_cost_of_sale || 0;
+    // a fixed cost of sale is paid in the listing month. When the whole finish moves later, the listing moves with the sale
+    var listAt = (settings.fixed_cost_month === undefined || settings.fixed_cost_month === null ? model.months.listing : settings.fixed_cost_month) + (kase.listing_months || 0);
+    if (listAt >= n) throw new CaseError("the listing would fall after the last month of the money plan");
+    added[listAt] += fixedSaleCost;
+    for (m = sale0 + 1; m <= sale; m++) added[m] += model.holding_month;
+    for (m = 0; m < n; m++) cost[m] += added[m];
+
+    var fixed = null;
+    if (rule !== "full") {
+      fixed = baseInterest(model);
+      for (m = sale0 + 1; m <= sale; m++) fixed[m] = loan.amount * loan.rate / 12;
+    }
+    var r = run(model, cost, sale, fixed);
+
+    var price = settings.price * (1 + (kase.price_change || 0)), pct = settings.cost_of_sale_pct;
+    var net = price * (1 - pct), after = net - r.balance;
+    var closing = Math.max(0, -after), left = Math.max(0, after);
+    var callsTotal = sum(r.calls), credit = model.equity_credit, pool = credit + callsTotal;
+    var own = settings.owner_share, par = 1 - own;
+    var ownCall = settings.owner_call_share === undefined || settings.owner_call_share === null ? own : settings.owner_call_share;
+    var refund = Math.max(0, Math.min(left, pool)), rest = left - refund;
+    var refundShare = pool ? (credit + ownCall * callsTotal) / pool : 1;
+
+    var owner = zeros(n), partner = zeros(n), project = zeros(n);
+    for (m = 0; m < n; m++) {
+      owner[m] = -owned[m] - ownCall * r.calls[m];
+      partner[m] = -(1 - ownCall) * r.calls[m];
+      project[m] = m <= sale ? -owned[m] - cost[m] : 0;
+    }
+    owner[loan.start_month] += loan.cash_out;
+    owner[sale] += refund * refundShare + rest * own - ownCall * closing;
+    partner[sale] += refund * (1 - refundShare) + rest * par - (1 - ownCall) * closing;
+    project[sale] += net;
+
+    var interestTotal = sum(r.interest);
+    var projectCost = sum(owned) + sum(cost.slice(0, sale + 1)) - fixedSaleCost + interestTotal + loan.fee;
+    var profit = sum(owner) + sum(partner), allCosts = net - profit;
+    var alone = 0;
+    (settings.owner_alone || []).forEach(function (a) { alone += a.amount; });
+    var land = settings.land_value || 0, firstCall = null;
+    for (m = 0; m < n; m++) if (r.calls[m] > 0.005) { firstCall = m; break; }
+    return {
+      sale_month: sale, sale_price: price, net_proceeds: net,
+      profit: profit, owner_before: sum(owner), partner: sum(partner), owner_alone: alone, land: land,
+      project_cost: projectCost, interest: interestTotal,
+      calls: callsTotal, calls_owner: ownCall * callsTotal, first_call_month: firstCall,
+      closing: closing, closing_owner: ownCall * closing,
+      break_even: allCosts / (1 - pct), break_even_land: (allCosts + land) / (1 - pct),
+      project_profit: sum(project),
+      flows: { owner: owner, partner: partner, project: project, calls: r.calls, draws: r.draws, interest: r.interest }
+    };
+  }
+
+  function splitShown(total, ownerPart) { var t = roundCents(total), o = roundCents(ownerPart); return [t, o, t - o]; }
+
+  /** One case as the screens show it, in whole cents, in both land views. Mirrors shown() in builder/proforma.py. */
+  function shown(raw, priceChange) {
+    var p = splitShown(raw.profit, raw.owner_before), alone = roundCents(raw.owner_alone), land = roundCents(raw.land);
+    var c = splitShown(raw.calls, raw.calls_owner), g = splitShown(raw.closing, raw.closing_owner), cost = raw.project_cost;
+    var out = {
+      sale_month: raw.sale_month, sale_price: roundCents(raw.sale_price), first_call_month: raw.first_call_month,
+      partner_profit: p[2], owner_alone: alone, interest: roundCents(raw.interest),
+      calls: c[0], calls_owner: c[1], calls_partner: c[2], closing: g[0], closing_owner: g[1], closing_partner: g[2],
+      project_cost: roundCents(cost),
+      at_cost: { profit: p[0], owner_profit: p[1] - alone, margin: cost ? raw.profit / cost : null,
+        project_profit: roundCents(raw.project_profit), break_even: roundCents(raw.break_even) },
+      at_market: { profit: p[0] - land, owner_profit: p[1] - alone - land, margin: cost + raw.land ? (raw.profit - raw.land) / (cost + raw.land) : null,
+        project_profit: roundCents(raw.project_profit) - land, break_even: roundCents(raw.break_even_land) }
+    };
+    if (priceChange) {
+      out.at_cost.break_even_list = roundCents(raw.break_even / (1 + priceChange));
+      out.at_market.break_even_list = roundCents(raw.break_even_land / (1 + priceChange));
+    }
+    out.partner_off_by = p[2] - roundCents(raw.partner);
+    return out;
+  }
+
+  // ---------------------------------------------------------------- returns
+  function days(iso) { return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000; }
+
+  /** Value today of dated flows at a yearly rate, counted from the first date, as a spreadsheet's XNPV does. */
+  function xnpv(rate, flows, dates) {
+    var d0 = days(dates[0]), t = 0;
+    for (var i = 0; i < flows.length; i++) if (flows[i]) t += flows[i] / Math.pow(1 + rate, (days(dates[i]) - d0) / 365);
+    return t;
+  }
+
+  /** The yearly rate that sets dated flows to zero. Returns { state, rate } or, with no rate, why:
+   *  state "lost" when less came back than went in, "none" otherwise. Never zero for a loss. */
+  function xirr(flows, dates, cfg) {
+    cfg = cfg || {};
+    var low = cfg.low === undefined ? -0.999 : cfg.low, high = cfg.high === undefined ? 10 : cfg.high, guess = cfg.guess === undefined ? 0.1 : cfg.guess;
+    var pos = 0, neg = 0, i;
+    for (i = 0; i < flows.length; i++) { if (flows[i] > 0) pos += flows[i]; else neg -= flows[i]; }
+    var multiple = neg > 0 ? pos / neg : null;
+    if (neg <= 0.005) return { state: "none", reason: "no money went in", multiple: null };
+    if (pos <= 0.005) return { state: "lost", loss: neg, multiple: 0 };
+    // look for every change of sign across the range, on steps that are fine near zero and wider further out
+    var points = [], x;
+    for (x = low; x < -0.9; x += 0.003) points.push(x);
+    for (x = -0.9; x < 1; x += 0.01) points.push(x);
+    for (x = 1; x < high; x += 0.05) points.push(x);
+    points.push(high);
+    var roots = [], prev = xnpv(points[0], flows, dates);
+    for (i = 1; i < points.length; i++) {
+      var cur = xnpv(points[i], flows, dates);
+      if (prev === 0) roots.push(points[i - 1]);
+      else if (prev * cur < 0) {
+        var a = points[i - 1], b = points[i], fa = prev;
+        for (var k = 0; k < 200; k++) { var mid = (a + b) / 2, fm = xnpv(mid, flows, dates); if (fa * fm <= 0) b = mid; else { a = mid; fa = fm; } }
+        roots.push((a + b) / 2);
+      }
+      prev = cur;
+    }
+    if (!roots.length) {
+      if (pos < neg) return { state: "lost", loss: neg - pos, multiple: multiple };
+      return { state: "none", reason: "no yearly rate between " + Math.round(low * 1000) / 10 + "% and " + Math.round(high * 100) + "% fits these cash flows", multiple: multiple };
+    }
+    roots.sort(function (p, q) { return Math.abs(p - guess) - Math.abs(q - guess); });
+    return { state: "rate", rate: roots[0], multiple: multiple };
+  }
+
+  function withOut(flows, month, amount) { var f = flows.slice(); f[month] -= amount; return f; }
+
+  /** A case in full: the money as shown, plus return a year, money multiple and value today, in both land views. */
+  function results(model, settings, kase, rule, cfg) {
+    var raw = runCase(model, settings, kase, rule), out = shown(raw, (kase || {}).price_change || 0), dates = model.dates;
+    var owner = raw.flows.owner.slice();
+    (settings.owner_alone || []).forEach(function (a) { owner[a.month === undefined ? raw.sale_month : a.month] -= a.amount; });
+    var views = { at_cost: 0, at_market: raw.land };
+    Object.keys(views).forEach(function (v) {
+      var o = withOut(owner, 0, views[v]), p = withOut(raw.flows.project, 0, views[v]);
+      var ro = xirr(o, dates, cfg && cfg.return), rp = xirr(p, dates, cfg && cfg.return);
+      out[v].owner_return = ro; out[v].project_return = rp;
+      out[v].flows = { owner: o, project: p };            // the dated flows behind the two returns
+      out[v].owner_value_today = roundCents(xnpv(model.discount.owner, o, dates));
+      out[v].project_value_today = roundCents(xnpv(model.discount.project, p, dates));
+    });
+    out.raw = raw;
+    return out;
+  }
+
+  /** One return grid: cost steps down the side, price steps across. which: "owner" (with the loan) or "project" (before it).
+   *  method "excel" is the workbook's shortcut, a fixed share of the change in cost and price; "full" reruns the case. */
+  function grid(model, settings, cfg, which, view, method, rule) {
+    var steps = cfg.grid.steps, base = runCase(model, settings, {}, rule), land = view === "at_market" ? base.land : 0;
+    var plan = loanCost(model), dates = model.dates, n = dates.length, rows = [];
+    var owner0 = base.flows.owner.slice();
+    (settings.owner_alone || []).forEach(function (a) { owner0[a.month === undefined ? base.sale_month : a.month] -= a.amount; });
+    steps.forEach(function (d) {
+      var row = [];
+      steps.forEach(function (e) {
+        var flows, cell;
+        if (method === "full") {
+          try {
+            var r = runCase(model, settings, { cost_scale: d, price_change: e }, rule);
+            flows = which === "owner" ? r.flows.owner.slice() : r.flows.project.slice();
+            if (which === "owner") (settings.owner_alone || []).forEach(function (a) { flows[a.month === undefined ? r.sale_month : a.month] -= a.amount; });
+          } catch (err) {
+            if (!err.caseError) throw err;
+            row.push({ cost: d, price: e, state: "cannot", reason: err.message }); return;
+          }
+        } else {
+          var share = which === "owner" ? settings.owner_share : 1, from = which === "owner" ? owner0 : base.flows.project;
+          flows = from.slice();
+          for (var m = 0; m < n; m++) flows[m] += share * (-d * plan[m]);
+          flows[base.sale_month] += share * e * base.net_proceeds;
+        }
+        flows[0] -= land;
+        cell = xirr(flows, dates, cfg.return);
+        cell.cost = d; cell.price = e;
+        row.push(cell);
+      });
+      rows.push(row);
+    });
+    return rows;
+  }
+
+  /** Months later, counted by calendar month: how many months the month of the schedule's finish falls after the month of the
+   *  money plan's construction end. Zero when it is the same month or an earlier one. */
+  function monthsLater(finishIso, endIso) {
+    var k = (+finishIso.slice(0, 4) - +endIso.slice(0, 4)) * 12 + (+finishIso.slice(5, 7) - +endIso.slice(5, 7));
+    return Math.max(0, k);
+  }
+
+  /** A typed sale price: { ok, price } or { ok: false, why }. */
+  function checkPrice(text, cfg) {
+    var t = String(text === null || text === undefined ? "" : text).replace(/[$,\s]/g, "");
+    if (t === "") return { ok: false, why: "Type a sale price." };
+    var short = /^(\d+(?:\.\d+)?)([km])$/i.exec(t), v;                           // 950k and 1.1M are read as typed in full
+    if (short) v = Math.round(parseFloat(short[1]) * (short[2].toLowerCase() === "m" ? 1e8 : 1e5)) / 100;
+    else if (!/^\d+(\.\d{1,2})?$/.test(t)) return { ok: false, why: "That is not a price. Use digits, like 1100000 or 1.1M." };
+    else v = parseFloat(t);
+    if (v < cfg.price_box.min || v > cfg.price_box.max) return { ok: false, why: "A sale price has to be between $" + cfg.price_box.min.toLocaleString("en-US") + " and $" + cfg.price_box.max.toLocaleString("en-US") + "." };
+    return { ok: true, price: v };
+  }
+
+  /** Where the builder's published figures and this engine differ by more than a cent: a list of the fields. */
+  function disagreements(published, mine) {
+    var out = [];
+    function walk(a, b, path) {
+      Object.keys(a).forEach(function (k) {
+        if (k === "partner_off_by") return;
+        if (k === "margin") { if (a[k] === null ? b[k] !== null : (typeof b[k] !== "number" || Math.abs(a[k] - b[k]) > 1e-9)) out.push(path + k); return; }
+        if (a[k] !== null && typeof a[k] === "object") { if (b[k] && typeof b[k] === "object") walk(a[k], b[k], path + k + "."); else out.push(path + k); return; }
+        if (typeof a[k] === "number" && (typeof b[k] !== "number" || Math.abs(a[k] - b[k]) > 1)) out.push(path + k);
+        else if (typeof a[k] !== "number" && a[k] !== b[k]) out.push(path + k);
+      });
+    }
+    walk(published, mine, "");
+    return out;
+  }
+
+  var api = { roundCents: roundCents, monthOf: monthOf, spreadChange: spreadChange, baseInterest: baseInterest, caseOf: caseOf, runCase: runCase, shown: shown,
+    xnpv: xnpv, xirr: xirr, results: results, grid: grid, checkPrice: checkPrice, monthsLater: monthsLater, disagreements: disagreements, CaseError: CaseError };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.BudgetProforma = api;
+})(typeof window !== "undefined" ? window : globalThis);

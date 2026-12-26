@@ -1,0 +1,277 @@
+/* The frame: the project picker, the tabs, what the browser keeps, and the pieces every tab shares (side panel, Undo, questions
+   that need an answer). The tabs themselves are in the tabs-*.js files. No name of a person, company or project is written here:
+   every such word on screen comes from the data file. */
+(function () {
+  "use strict";
+  var C = window.BudgetCore, S = window.BudgetStore, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs || {};
+  var SITE = window.BUDGET_SITE || {}, NAME = SITE.app_name || "Budget";
+  var STORE_KEY = (SITE.storage_prefix || "budget-app") + "-store";
+  var OLD_STORE = SITE.legacy_prefix ? SITE.legacy_prefix + "-store" : "";
+  var app = document.getElementById("app"), startup = document.getElementById("startup");
+  var el = U.el;
+  var index = null, loadProject = null, DATA = null, tabs = [], store = S.empty(), storeNote = "", saveProblem = "", loading = "", loadSeq = 0;
+  var state = freshState();
+
+  function freshState() { return { tab: "", drill: null, under: [], howQuery: "", undo: null, ask: null, said: "", open: {}, sort: {}, what: {}, deal: {}, noteDraft: "" }; }
+  function fail(why, help) { return window.BudgetFail(why, help); }
+
+  // ---------------------------------------------------------------- what the browser keeps
+  /** The store as it is in the browser right now. The draft before 1.0.0 kept notes under another name: they are read from
+   *  there until this version first saves, and are left where they are. */
+  function readStorage() {
+    var text = null;
+    try {
+      text = window.localStorage.getItem(STORE_KEY);
+      if (text === null && OLD_STORE) text = window.localStorage.getItem(OLD_STORE);
+    } catch (e) { storeNote = "This browser is blocking saved data, so notes, a typed price and saved options last for this visit only."; return S.empty(); }
+    var r = S.read(text);
+    if (r.unreadable) {
+      /* one set aside earlier is never written over: a second one that differs goes beside it under the next free name */
+      try {
+        for (var n = 1; ; n++) {
+          var aside = STORE_KEY + "-unreadable" + (n > 1 ? "-" + n : ""), had = window.localStorage.getItem(aside);
+          if (had === null || had === text) { window.localStorage.setItem(aside, text); break; }
+        }
+        storeNote = r.note;
+      }
+      catch (e) { storeNote = "What this browser had saved for the app could not be read, and could not be set aside either. It is still there untouched until something new is saved."; }
+    }
+    return r.store;
+  }
+  /** Change what is kept. The change is made to what is in the browser now, not to what this window last read, so a save in
+   *  another window is never dropped. fn gets the store and returns the changed store, or nothing to change nothing. */
+  function mutate(fn) {
+    var next = fn(saveProblem ? store : readStorage());
+    if (!next) return false;
+    store = next;
+    try { window.localStorage.setItem(STORE_KEY, JSON.stringify(next)); saveProblem = ""; return true; }
+    catch (e) {
+      saveProblem = "This browser would not save your last change: its storage is full or blocked. What is on screen is unchanged, but it will be lost when this window closes. Save a copy on the Status tab keeps it.";
+      return false;
+    }
+  }
+  window.addEventListener("storage", function (e) {
+    if (e.key !== STORE_KEY || !DATA) return;
+    store = readStorage();
+    var a = document.activeElement;
+    if (!(a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"))) { state.said = "Something was saved in another window and is now shown here."; render(); }
+  });
+
+  // ---------------------------------------------------------------- projects
+  function entryOf(id) { return index.projects.filter(function (p) { return p.id === id; })[0] || null; }
+  function pick(id, remember) {
+    var entry = entryOf(id) || index.projects[0], seq = ++loadSeq;
+    if (remember) mutate(function (s) { s.pick = entry.id; return s; });
+    loading = entry.name;
+    if (DATA) render();
+    loadProject(entry, function (problem, data) {
+      if (seq !== loadSeq) return;                           // a later pick overtook this one
+      loading = "";
+      if (problem) return fail(problem, "Reload the page. If it still fails, tell Claude what this screen says.");
+      open(data);
+    });
+  }
+  function open(data) {
+    DATA = data;
+    tabs = C.tabsFor(data.views, data.stage);
+    if (!tabs.length) return fail("The published numbers name no tabs for this project. Tell Claude so they are published again.");
+    var keep = state.tab, how = state.howQuery;
+    state = freshState();
+    state.howQuery = how;
+    state.tab = tabs.some(function (t) { return t.key === keep; }) ? keep : tabs[0].key;
+    readHash();
+    ctx.data = data; ctx.N = data.names; ctx.W = (data.views && data.views.words) || {}; ctx.state = state; ctx.tabs = tabs;
+    ctx.engine = T.checkEngine ? T.checkEngine(data) : { off: {}, count: 0 };
+    try { if (depth()) history.replaceState(null, "", location.href); } catch (e) { /* no panel is open on a fresh screen, so no step is kept for one */ }
+    setHash(false);
+    render();
+  }
+
+  // ---------------------------------------------------------------- moving around
+  function readHash() {
+    var want = (location.hash || "").replace(/^#/, "").split("/")[0];
+    if (tabs.some(function (t) { return t.key === want; })) state.tab = want;
+  }
+  /** Keeps the address in step with the screen. A new tab is a new step for the Back button; anything else rewrites the step. */
+  function setHash(newStep) {
+    try { if (newStep) history.pushState(null, "", "#" + state.tab); else history.replaceState(history.state, "", "#" + state.tab); } catch (e) { /* the screen still works without the address */ }
+  }
+  /** How many steps for the Back button the open side panel has added: one, or two for a panel opened from inside a panel. */
+  function depth() { return (history.state && history.state.panel) || 0; }
+  function go(tab) {
+    var before = state.tab;
+    if (!tabs.some(function (t) { return t.key === tab; })) return;
+    // leaving with a panel open: its step becomes a plain step of the tab, so Back from the next tab returns here
+    if (depth()) { try { history.replaceState(null, "", "#" + before); } catch (e) { /* as above */ } }
+    state.tab = tab; state.drill = null; state.under = []; state.said = "";
+    if (tab !== before) { state.undo = null; setHash(true); }
+    render();
+    if (tab !== before) { var m = document.querySelector(".main"); if (m) m.scrollTop = 0; }
+  }
+  function tabLabel(key) { var t = tabs.filter(function (x) { return x.key === key; })[0]; return t ? t.label : key; }
+  function tabOf(key) { return tabs.filter(function (x) { return x.key === key; })[0] || null; }
+
+  // ---------------------------------------------------------------- side panel, Undo, and questions that need an answer
+  /** d: { title, sub, body: function returning nodes }. Opening the panel is a step for the Back button, so Back closes it and
+   *  stays on the tab. A panel opened from inside a panel is one more step, so Back returns to the one under it. */
+  function openDrill(d, inside) {
+    try {
+      if (inside && state.drill && depth()) { state.under.push(state.drill); history.pushState({ panel: depth() + 1 }, "", "#" + state.tab); }
+      else if (depth()) { if (!state.drill) state.under = []; history.replaceState({ panel: depth() }, "", "#" + state.tab); }
+      else { state.under = []; history.pushState({ panel: 1 }, "", "#" + state.tab); }
+    } catch (e) { /* the panel still opens */ }
+    state.drill = d; render();
+    var p = document.querySelector(".drill"); if (p) p.focus();
+  }
+  /** Closes the side panel. When the panel added steps for the Back button, going back over them is what closes it. */
+  function closeDrill() {
+    if (!state.drill) return;
+    if (depth()) { history.go(-depth()); return; }
+    state.drill = null; state.under = []; render();
+  }
+  function drillPanel() {
+    var d = state.drill;
+    if (!d) return null;
+    return el("aside", { class: "drill", tabindex: "-1", "aria-label": d.title },
+      el("div", { class: "drill-head" }, el("div", null, el("h3", { text: d.title }), d.sub ? el("p", { class: "sub", text: d.sub }) : null),
+        el("div", { class: "drill-buttons" },
+          state.under.length && depth() > 1 ? el("button", { type: "button", class: "btn plain back", onclick: function () { history.back(); } }, "Back to " + state.under[state.under.length - 1].title) : null,
+          el("button", { type: "button", class: "btn plain close", onclick: closeDrill }, "Close"))),
+      el("div", { class: "scroll" }, d.body()));
+  }
+  var undoTimer = null;
+  /** Offer to take the last change back, for a while. act puts things back. */
+  function offerUndo(text, act) {
+    var mine = { text: text, act: act };
+    state.undo = mine;
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(function () { if (state.undo === mine) { state.undo = null; render(); } }, 20000);
+  }
+  function undoBar() {
+    var u = state.undo;
+    if (!u) return null;
+    return el("div", { class: "undo", role: "status" }, el("span", { text: u.text }),
+      el("button", { type: "button", onclick: function () { state.undo = null; u.act(); render(); } }, "Undo"),
+      el("button", { type: "button", onclick: function () { state.undo = null; render(); } }, "Dismiss"));
+  }
+  /** A question that waits for an answer, shown over the page. options: [{ label, act, kind }]. Escape picks the last one. */
+  function ask(text, detail, options) { state.ask = { text: text, detail: detail, options: options }; render(); var b = document.querySelector(".ask button"); if (b) b.focus(); }
+  function askBox() {
+    var a = state.ask;
+    if (!a) return null;
+    return el("div", { class: "ask-back" }, el("div", { class: "ask", role: "dialog", "aria-modal": "true", "aria-label": a.text },
+      el("h3", { text: a.text }), a.detail ? el("p", { text: a.detail }) : null,
+      el("div", { class: "ask-row" }, a.options.map(function (o) {
+        return el("button", { type: "button", class: "btn" + (o.kind ? " " + o.kind : ""), onclick: function () { state.ask = null; if (o.act) o.act(); render(); } }, o.label);
+      }))));
+  }
+
+  // ---------------------------------------------------------------- frame
+  function todayIso() { var t = new Date(); return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0"); }
+  /** Days since the date of the numbers, when that is past the point the rules say to warn at. */
+  function staleDays() {
+    var rule = DATA.data_age, age = C.ageDays(DATA.meta.as_of, todayIso());
+    return rule && age !== null && age > rule.warn_after_days ? age : null;
+  }
+  /** Every check to show: the builder's, plus what only the page can know (the age of the numbers, its own engine against the builder). */
+  function allChecks() {
+    var out = (DATA.checks || []).slice(), stale = staleDays(), rule = DATA.data_age;
+    if (ctx.engine && ctx.engine.count) out.unshift({ id: "engine_on_load", level: "stop", tab: "proforma", title: "The page's own arithmetic does not match the published numbers",
+      detail: "The page reruns every published sale case when it opens and must land within a cent. " + C.plural(ctx.engine.count, "case does", "cases do") + " not, so those figures show as missing.",
+      fix: "Reload once. If it is still here, tell Claude.", items: ctx.engine.list.map(function (t) { return { t: t, v: null }; }) });
+    if (stale !== null) out.push({ id: "data_age", level: "look", tab: "status", title: C.fill(rule.title, { days: stale }), detail: rule.detail, fix: rule.fix, items: [] });
+    var order = { stop: 0, fix: 1, look: 2 };
+    return out.map(function (c, i) { return { c: c, i: i }; }).sort(function (a, b) { return order[a.c.level] - order[b.c.level] || a.i - b.i; }).map(function (x) { return x.c; });
+  }
+
+  function picker() {
+    var sel = el("select", { class: "picker", "aria-label": "Project", "data-f": "picker", onchange: function (e) { pick(e.target.value, true); } },
+      index.projects.map(function (p) {
+        var o = el("option", { value: p.id, text: p.name + (p.stage === "planning" ? " (in planning)" : "") });
+        if (DATA && p.id === DATA.id) o.selected = true;
+        return o;
+      }));
+    return sel;
+  }
+
+  function render() {
+    if (!DATA) return;
+    var m = DATA.meta, checks = allChecks();
+    var stops = checks.filter(function (c) { return c.level === "stop"; }).length, fixes = checks.filter(function (c) { return c.level === "fix"; }).length;
+    var offTies = (DATA.ties || []).filter(function (t) { return !t.ok; }).length, stale = staleDays();
+    var status = stops ? el("button", { type: "button", class: "pill bad", onclick: function () { go("check"); } }, C.plural(stops, "problem stops", "problems stop") + " the numbers")
+      : offTies ? el("button", { type: "button", class: "pill bad", onclick: function () { go("status"); } }, C.plural(offTies, "source does", "sources do") + " not agree")
+      : stale !== null ? el("button", { type: "button", class: "pill warn", onclick: function () { go("check"); } }, "The numbers are " + stale + " days old")
+      : DATA.stage === "construction" ? el("button", { type: "button", class: "pill good", title: "All " + DATA.ties.length + " places where two sources should agree, do. Open Status.", onclick: function () { go("status"); } }, "Sources agree to the cent")
+      : null;
+    var sched = DATA.schedule && DATA.schedule.newest;
+    var through = m.as_of ? "Numbers through " + C.usDate(m.as_of) + (m.newest_payment ? ", newest payment " + C.usDate(m.newest_payment) : "") : "";
+    var top = el("div", { class: "top" }, el("h1", { text: NAME }), picker(), loading ? el("span", { class: "where", text: "Opening " + loading + "..." }) : null, status,
+      el("button", { type: "button", class: "loaded", title: "Open Status.", onclick: function () { go("status"); } },
+        el("span", { class: "asof", text: through }), sched ? el("span", { class: "sep", text: "Schedule of " + C.usDate(sched.date) }) : null,
+        el("span", { class: "ver", text: "v" + window.BUDGET_APP_VERSION })));
+    var nav = el("nav", { class: "tabs", "aria-label": "Tabs" }, tabs.map(function (t) {
+      return [t.key === "how" ? el("span", { class: "gap" }) : null, el("button", { type: "button", class: state.tab === t.key ? "on" : null, "aria-current": state.tab === t.key ? "page" : null, "data-tab": t.key, onclick: function () { go(t.key); } }, t.label,
+        t.key === "check" && stops + fixes ? el("span", { class: "pill " + (stops ? "bad" : "warn") + " count", text: String(stops + fixes) }) : null)];
+    }));
+    ctx.checks = checks;
+    var fn = T[state.tab + (state.tab === "proforma" && DATA.stage === "planning" ? "_planning" : "")];
+    var scrollTop = (document.querySelector(".main") || {}).scrollTop || 0;
+    var drillTop = (document.querySelector(".drill .scroll") || {}).scrollTop || 0;
+    var a = document.activeElement, focusId = a && a.getAttribute ? a.getAttribute("data-f") : null, selStart = null, selEnd = null;
+    if (focusId) { try { selStart = a.selectionStart; selEnd = a.selectionEnd; } catch (e) { /* not a text field */ } }
+    var main = el("main", { class: "main tab-" + state.tab }, el("div", { class: "page" }, fn ? fn(ctx) : el("p", { text: "This tab is not available." })));
+    var warn = saveProblem || storeNote;
+    X.hideTip();
+    app.replaceChildren.apply(app, [top, nav, warn ? el("div", { class: "banner", role: "alert", text: warn }) : null,
+      state.said ? el("div", { class: "banner info", role: "status", text: state.said }) : null,
+      el("div", { class: "body" }, main, drillPanel()), undoBar(), askBox()].filter(Boolean));
+    app.hidden = false; startup.hidden = true;
+    document.title = NAME + ": " + tabLabel(state.tab);
+    main.scrollTop = scrollTop;
+    var ds = document.querySelector(".drill .scroll"); if (ds) ds.scrollTop = drillTop;
+    if (focusId) {
+      var again = app.querySelector('[data-f="' + focusId.replace(/"/g, "") + '"]');
+      if (again) { again.focus(); if (selStart !== null) { try { again.setSelectionRange(selStart, selEnd); } catch (e) { /* not a text field */ } } }
+    }
+    X.drawAll(main);
+  }
+
+  var ctx = {
+    data: null, N: {}, W: {}, state: state, tabs: [], engine: null, checks: [],
+    store: function () { return store; }, mutate: mutate, render: render, go: go, tabLabel: tabLabel, tabOf: tabOf,
+    openDrill: openDrill, closeDrill: closeDrill, offerUndo: offerUndo, ask: ask, today: todayIso, staleDays: staleDays,
+    say: function (text) { state.said = text; }, index: function () { return index; }
+  };
+  U.ctx = ctx;
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    if (state.ask) { var last = state.ask.options[state.ask.options.length - 1]; state.ask = null; if (last && last.act) last.act(); render(); }
+    else if (state.drill) closeDrill();
+  });
+  /* a click on the page beside the open panel closes it, unless the click is on something that does its own job */
+  app.addEventListener("click", function (e) {
+    if (!state.drill || !e.target.closest || e.target.closest(".drill, .click, button, a, input, select, textarea, th, .undo, .ask")) return;
+    if (e.target.closest(".main")) closeDrill();
+  });
+  window.addEventListener("popstate", function () {
+    if (!DATA) return;
+    var d = depth();
+    readHash(); state.said = "";
+    if (d && state.drill && state.under.length >= d) { state.drill = state.under[d - 1]; state.under.length = d - 1; }     // back from a panel to the panel under it
+    else { state.drill = null; state.under = []; }
+    render();
+  });
+  var resizeTimer = null;
+  window.addEventListener("resize", function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(function () { if (DATA && state.tab === "overview") render(); }, 120); });
+
+  window.BudgetApp = {
+    begin: function (theIndex, loader) {
+      if (!C || !S || !U || !X) return fail("One of the app's files did not load.");
+      index = theIndex; loadProject = loader;
+      store = readStorage();
+      pick(store.pick, false);
+    }
+  };
+})();
