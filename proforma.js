@@ -62,6 +62,13 @@
     return { calls: calls, draws: draws, interest: interest, balance: balance };
   }
 
+  /** The money plan at the rate the settings name, or at its own rate when they name none. Only the interest changes. */
+  function atRate(model, settings) {
+    var rate = settings.loan_rate;
+    if (rate === undefined || rate === null || rate === model.loan.rate) return model;
+    return Object.assign({}, model, { loan: Object.assign({}, model.loan, { rate: rate }) });
+  }
+
   /** Interest by month on the money plan's own costs: the workbook's base schedule. */
   function baseInterest(model) { return run(model, loanCost(model), model.sale.month, null).interest; }
 
@@ -77,6 +84,7 @@
    *  for each month the sale moves later; rule "full" works interest out every month from the loan balance. */
   function runCase(model, settings, kase, rule) {
     kase = kase || {};
+    model = atRate(model, settings);
     var dates = model.dates, costs = model.costs, loan = model.loan, n = dates.length, m;
     var sale0 = model.sale.month, months = kase.months || 0, sale = sale0 + months;
     if (sale >= n) throw new CaseError("the sale would fall after the last month of the money plan");
@@ -270,6 +278,82 @@
     return rows;
   }
 
+  // ---------------------------------------------------------------- the typed inputs and what they give
+  /** The settings and the case for one set of typed inputs.
+   *  typed  { price, hard, months, buyer, rate }: dollars, total hard cost in dollars, whole months, shares
+   *  line   the case from the rules file: base, downside. Its hard cost change is on the budget's hard cost, as in the workbook */
+  function typedCase(model, settings, typed, line, saleCosts) {
+    line = line || {};
+    var was = 0;
+    (saleCosts || []).forEach(function (c) { if (c.key === "buyer_commission") was = c.pct; });
+    var set = Object.assign({}, settings, { price: typed.price, loan_rate: typed.rate, cost_of_sale_pct: settings.cost_of_sale_pct - was + typed.buyer });
+    if (!(saleCosts || []).length || typed.buyer === was) set.cost_of_sale_pct = settings.cost_of_sale_pct;
+    var own = typed.hard - model.totals.hard;
+    if (Math.abs(own) < 0.005) own = 0;
+    return { settings: set, kase: { price_change: line.price_change || 0, hard_add: own + (line.hard_change || 0) * model.totals.hard, months: (line.months || 0) + typed.months, listing_months: typed.months } };
+  }
+
+  /** What the owner has to bring: what stayed in when the loan closed, plus calls before the sale, plus cash at closing. Whole cents. */
+  function equityOf(result, leftIn) {
+    var more = result.calls_owner + result.closing_owner;
+    return { left_in: leftIn, more: more, total: leftIn + more };
+  }
+
+  /** The prices across the grid: the list, the current price and the current price less the downside's cut, no repeats. Dollars. */
+  function priceAxis(list, current, cut) {
+    var out = [];
+    list.concat([current, current * (1 + cut)]).forEach(function (p) {
+      var c = roundCents(p);
+      if (c > 0 && out.indexOf(c) < 0) out.push(c);
+    });
+    return out.sort(function (a, b) { return a - b; }).map(function (c) { return c / 100; });
+  }
+
+  /** Hard cost down the grid, as shares over the budget: the rules' steps, plus the current one when it is not among them. */
+  function hardAxis(steps, current) {
+    var out = steps.slice();
+    if (!out.some(function (s) { return Math.abs(s - current) < 5e-7; })) out.push(current);
+    return out.sort(function (a, b) { return a - b; });
+  }
+
+  /** Each of the four changes on its own against the inputs as typed: two full runs and the difference in the owner's profit, in cents. */
+  function moves(model, settings, typed, shocks, rule, saleCosts, line) {
+    function profit(t, l) { var c = typedCase(model, settings, t, l, saleCosts); return shown(runCase(model, c.settings, c.kase, rule), 0).at_cost.owner_profit; }
+    var from;
+    try { from = profit(typed, line || {}); } catch (e) { if (!e.caseError) throw e; return shocks.map(function (s) { return { key: s.key, label: s.label, missing: e.message }; }); }
+    return shocks.map(function (s) {
+      var out = { key: s.key, label: s.label };
+      try {
+        var t = Object.assign({}, typed, { rate: typed.rate + (s.rate || 0), months: typed.months + (s.months || 0) });
+        out.v = profit(t, Object.assign({}, line, { price_change: ((line || {}).price_change || 0) + (s.price_change || 0), hard_change: ((line || {}).hard_change || 0) + (s.hard_change || 0) })) - from;
+      } catch (e) { if (!e.caseError) throw e; out.missing = e.message; }
+      return out;
+    });
+  }
+
+  /** Where the sale price goes. Every part comes from its own place in the plan and the settings, none from what is left over.
+   *  In a loss the shortfall is its own row, below zero. Returns whole cents that add up to the sale price. */
+  function saleMoney(model, settings, kase, rule, saleCosts) {
+    var raw = runCase(model, settings, kase, rule), price = raw.sale_price, sale = raw.sale_month, costs = model.costs;
+    function group(names) { var t = 0; names.forEach(function (g) { for (var m = 0; m <= sale; m++) t += costs[g][m]; }); return t; }
+    var staging = settings.fixed_cost_of_sale || 0, rows = [
+      { key: "hard", v: group(["hard"]) + (kase.hard_add || 0) },
+      { key: "before", v: group(OWNER_GROUPS) },
+      { key: "soft", v: group(["soft", "contingency"]) + model.holding_month * (sale - model.sale.month) },
+      { key: "over", v: settings.cost_delta || 0 },
+      { key: "loan", v: raw.interest + model.loan.fee },
+      { key: "selling", v: price * settings.cost_of_sale_pct + staging }
+    ];
+    var profit = raw.profit;
+    if (profit >= 0) { rows.push({ key: "partner", v: raw.partner }); rows.push({ key: "owner", v: raw.owner_before }); }
+    else rows.push({ key: "short", v: profit, owner: raw.owner_before, partner: raw.partner });
+    var whole = roundCents(price), total = 0;
+    rows.forEach(function (r) { r.v = roundCents(r.v); total += r.v; });
+    var off = whole - total;                                   // fractions of a cent only; the test holds it to a few cents
+    if (off && Math.abs(off) <= rows.length) rows[0].v += off;
+    return { price: whole, rows: rows.filter(function (r) { return r.v !== 0; }), off: off, rate: saleCosts || [] };
+  }
+
   /** Months later, counted by calendar month: how many months the month of the schedule's finish falls after the month of the
    *  money plan's construction end. Zero when it is the same month or an earlier one. */
   function monthsLater(finishIso, endIso) {
@@ -305,7 +389,7 @@
     return out;
   }
 
-  var api = { roundCents: roundCents, monthOf: monthOf, spreadChange: spreadChange, baseInterest: baseInterest, caseOf: caseOf, runCase: runCase, shown: shown,
+  var api = { typedCase: typedCase, equityOf: equityOf, priceAxis: priceAxis, hardAxis: hardAxis, moves: moves, saleMoney: saleMoney, atRate: atRate, roundCents: roundCents, monthOf: monthOf, spreadChange: spreadChange, baseInterest: baseInterest, caseOf: caseOf, runCase: runCase, shown: shown,
     xnpv: xnpv, xirr: xirr, results: results, grid: grid, checkPrice: checkPrice, monthsLater: monthsLater, disagreements: disagreements, CaseError: CaseError };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetProforma = api;

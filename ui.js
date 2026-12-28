@@ -2,7 +2,7 @@
    numbers out: whole dollars on screen, with the cents shown to anyone who points at a number. */
 (function () {
   "use strict";
-  var C = window.BudgetCore;
+  var C = window.BudgetCore, L = window.BudgetLogic;
   var U = { ctx: null };                       // app.js sets ctx: { data, state, render }
 
   /* An amount in a sentence is shown in whole dollars and keeps its cents for anyone who points at it. usd() wraps the cents in two
@@ -44,7 +44,6 @@
   }
 
   var MISSING = "not on file";
-  var TO_THE_CENT = "Shown to the cent: rounded to whole dollars, these would not add up.";
   /** Whole dollars, no sign of its own for zero. */
   function amt(cents, opts) { return C.dollars(cents, opts); }
   function exact(cents) {
@@ -74,15 +73,14 @@
   }
   var wholeCents = C.wholeCents;
   /**
-   * Amounts shown together in one sentence, where the parts add up to the total. Whole dollars when they still add up
-   * as shown; all of them to the cent when rounding would break that. Gives back the way to write any one of them
-   * (with the cents on hover while it is in whole dollars), and .cents says which way it went.
+   * Amounts shown together in one sentence, where the parts add up to the total. The total is rounded and the parts take the
+   * whole dollars that add up to it, the leftover dollar going to the part with the largest remainder. Gives back the way to
+   * write any one of them, with its own cents on hover.
    */
   function together(total, parts) {
-    var cents = parts.reduce(function (a, p) { return a + p; }, 0) === total && !C.addsUpWhole(total, parts);
-    function write(c, opts) { return cents ? (opts && opts.plus && c > 0 ? "+" : "") + exact(c) : usd(c, opts); }
-    write.cents = cents;
-    return write;
+    var adds = parts.reduce(function (a, p) { return a + p; }, 0) === total, shown = {}, whole = adds ? L.parts(parts, L.whole(total)) : [];
+    parts.forEach(function (p, i) { if (adds) (shown[p] = shown[p] || []).push(whole[i] * 100); });
+    return function (c, opts) { var q = shown[c]; return c === total || !q ? usd(c, opts) : usdOf(q.length > 1 ? q.shift() : q[0], c, opts); };
   }
 
   function num(cents, opts) {
@@ -91,42 +89,51 @@
     var cell = el("td", { class: "num" + (missing ? " missing" : "") + (quiet ? " nothing" : "") + (opts && opts.cls ? " " + opts.cls : ""), "data-v": missing ? null : cents, title: missing ? (opts && opts.why) || null : exact(cents) },
       missing ? (opts && opts.blank ? "" : (opts && opts.missing) || MISSING) : quiet ? "" : opts && opts.plain ? amt(cents, opts) : usdPlain(cents, opts));
     cell.isMoney = !missing;
-    /* a table whose whole dollars would not add up shows its money to the cent instead: see table() */
-    if (!missing && !quiet) cell.toCents = function () { cell.textContent = opts && opts.plain ? C.money(cents, opts) : (opts && opts.plus && cents > 0 ? "+" : "") + exact(cents); };
+    /* a table gives its cells the whole dollars that add up: see table() */
+    if (!missing && !quiet) cell.showWhole = function (dollars) { cell.shownDollars = dollars; cell.textContent = opts && opts.plain ? amt(dollars * 100, opts) : usdPlain(dollars * 100, opts); };
+    cell.cents = cents;
     return cell;
   }
   /** Over or under: a plus is red, a minus is green, zero is left empty. Under a dollar either way reads 0 and takes no colour, with the cents on hover. */
   function overTd(cents) {
-    var cell = num(cents, { plus: true, quiet: true, plain: true }), toCents = cell.toCents;
+    var cell = num(cents, { plus: true, quiet: true, plain: true }), show = cell.showWhole;
     function mark(v) { cell.classList.toggle("over", v > 0); cell.classList.toggle("under", v < 0); }
-    if (toCents) { mark(wholeCents(cents)); cell.toCents = function () { toCents(); mark(cents); }; }
+    if (show) { mark(wholeCents(cents)); cell.showWhole = function (d) { show(d); mark(d); }; }
     return cell;
   }
   /**
-   * True when the whole dollars in these rows would not add up as shown although the cents do: down a column (the
-   * groups to the one total row, or every row to it, and the rows under a group to the group) or across a row
-   * (ids are [a, b, c] column numbers where a + b = c).
+   * Whole dollars that add up as shown. Down a column, the rows take the dollars that add up to the one total row (or to the
+   * groups, and a group's rows to the group). Across a row, ids are [a, b, c] column numbers where a + b = c: b is then what is
+   * left of c after a, both as shown. A column whose cents do not add up to its total is left as it is.
    */
-  function breaks(body, ids) {
+  function addUp(body, ids) {
     var totals = body.filter(function (tr) { return tr.classList.contains("total"); });
     var rest = body.filter(function (tr) { return !tr.classList.contains("total") && !tr.classList.contains("fixed"); });
     var groups = rest.filter(function (tr) { return tr.classList.contains("group"); });
-    function value(c) { return c && c.isMoney ? Number(c.getAttribute("data-v")) : null; }
+    function dollars(c) { return c.shownDollars === undefined ? L.whole(c.cents) : c.shownDollars; }
     function down(top, kids) {
-      return kids.length > 0 && Array.prototype.some.call(top.children, function (t, col) {
-        var total = value(t), vals = kids.map(function (tr) { return value(tr.children[col]); });
-        if (total === null || vals.some(function (v) { return v === null; })) return false;
-        return vals.reduce(function (a, v) { return a + v; }, 0) === total && !C.addsUpWhole(total, vals);
+      if (!kids.length) return;
+      Array.prototype.forEach.call(top.children, function (t, col) {
+        if (!t.isMoney) return;
+        var cells = kids.map(function (tr) { return tr.children[col]; });
+        if (cells.some(function (c) { return !c || !c.isMoney; })) return;
+        var vals = cells.map(function (c) { return c.cents; });
+        if (vals.reduce(function (a, v) { return a + v; }, 0) !== t.cents) return;
+        L.parts(vals, dollars(t)).forEach(function (d, i) { if (cells[i].showWhole) cells[i].showWhole(d); });
       });
     }
     function under(g) { var kids = [], at = body.indexOf(g) + 1; while (at < body.length && body[at].classList.contains("child")) kids.push(body[at++]); return kids; }
-    function across(tr) {
-      return (ids || []).some(function (t) {
-        var a = value(tr.children[t[0]]), b = value(tr.children[t[1]]), c = value(tr.children[t[2]]);
-        return a !== null && b !== null && c !== null && a + b === c && !C.addsUpWhole(c, [a, b]);
+    if (totals.length === 1) down(totals[0], groups.length ? groups : rest);
+    groups.forEach(function (g) { down(g, under(g)); });
+    (ids || []).forEach(function (t) {
+      body.forEach(function (tr) {
+        var a = tr.children[t[0]], b = tr.children[t[1]], c = tr.children[t[2]];
+        if (a && b && c && a.isMoney && b.isMoney && c.isMoney && a.cents + b.cents === c.cents && b.showWhole) b.showWhole(dollars(c) - dollars(a));
       });
-    }
-    return (totals.length === 1 && down(totals[0], groups.length ? groups : rest)) || groups.some(function (g) { return down(g, under(g)); }) || body.some(across);
+      /* a total of differences whose own two sides are not on its row is the sum of the differences shown */
+      var sum = totals.length === 1 && !groups.length ? totals[0].children[t[1]] : null, side = sum && totals[0].children[t[2]];
+      if (sum && sum.isMoney && !(side && side.isMoney)) sum.showWhole(rest.reduce(function (n, tr) { return n + dollars(tr.children[t[1]]); }, 0));
+    });
   }
   function cnt(n, text) { return el("td", { class: "num", "data-v": n === null || n === undefined ? null : n, text: text === undefined ? (n === null || n === undefined ? "" : String(n)) : text }); }
   function pctTd(x, digits) { return el("td", { class: "num", "data-v": x === null || x === undefined ? null : Math.round(x * 100000), text: x === null || x === undefined ? "" : C.percent(x, digits || 0) }); }
@@ -146,9 +153,7 @@
    */
   function table(cls, head, rows, sortId, flat, opts) {
     var state = U.ctx.state, heads = flatten(head), body = flatten(rows), chosen = sortId ? state.sort[sortId] : null;
-    /* house standard: numbers shown together add up as shown, and where rounding breaks that the table shows cents */
-    var toCent = opts && opts.cents !== undefined && opts.cents !== null ? !!opts.cents : breaks(body, opts && opts.ids);
-    if (toCent) body.forEach(function (tr) { Array.prototype.forEach.call(tr.children, function (c) { if (c.toCents) c.toCents(); }); });
+    if (!(opts && opts.asIs)) addUp(body, opts && opts.ids);       /* numbers shown together add up as shown */
     var names = heads.map(function (h) { return h.textContent || ""; }), chosenCol = chosen ? names.indexOf(chosen.name) : -1;
     if (sortId) heads.forEach(function (h, col) {
       if (!names[col]) return;
@@ -181,7 +186,7 @@
       var sorted = C.sortBy(units, function (u) { return keyOf(u[0]); }, chosen.mode);
       body = flatten(sorted).concat(pinned);
     }
-    return el("table", { class: ((cls || "") + (toCent ? " tothecent" : "")).trim() || null }, toCent && !/\btothecent\b/.test(cls || "") ? el("caption", { text: TO_THE_CENT }) : null,
+    return el("table", { class: cls || null },
       el("thead", null, el("tr", null, heads)), el("tbody", null, body));
   }
   function cellText(cell) {
@@ -227,15 +232,6 @@
       return f ? el("div", null, el("dt", { text: f[0] }), el("dd", { title: f[2] || null }, f[1], f[3] ? el("span", { class: "fsub", text: f[3] }) : null)) : null;
     }));
   }
-  /** The top of every tab: its label, the one lead number, last time directly under it, how it stands, and what it means.
-   *  o: { label, big, title, neg, was, chips, explain, side } */
-  function lead(o) {
-    return el("div", { class: "headline" },
-      el("div", { class: "hl-main" }, el("h2", { class: "lead-label", text: o.label }),
-        el("div", { class: "hl-row" }, el("span", { class: "hero" + (o.neg ? " neg" : ""), title: o.title || null, text: o.big }), o.chips || null),
-        o.was || null, o.under || null),
-      el("div", { class: "hl-side" }, o.explain ? el("p", { class: "explain", text: o.explain }) : null, o.side || null));
-  }
   /** Last time next to this time: what this number was at the build before, with what moved and by how much. kind: "money", "days" or "count". */
   function was(now, before, when, kind) {
     if (before === undefined || before === null || now === undefined || now === null) return el("p", { class: "was", text: "No earlier build to compare with yet." });
@@ -252,8 +248,57 @@
   function how(term, text) { return el("button", { type: "button", class: "link how", title: "Open How it works: " + term, onclick: function () { U.ctx.state.howQuery = term; U.ctx.go("how"); } }, text || "How this is worked out"); }
   function days(n, one, many) { return n + " " + (Math.abs(n) === 1 ? one : many); }
 
-  Object.assign(U, { el: el, add: add, plain: plain, amt: amt, exact: exact, usd: usd, usdPlain: usdPlain, usdOf: usdOf, split: split, wholeCents: wholeCents, num: num, overTd: overTd, together: together, cnt: cnt,
+  // ---------------------------------------------------------------- 1.1.0: tags, the band of numbers, cards
+  var KIND = { record: "rec", plan: "plan", calculated: "calc", estimate: "est" };
+  /** Record: copied from a source that says it happened. Plan: copied from a source that expects it. Calculated: arithmetic on
+   *  those. Estimate: something inside it is an assumption. A record or a plan shows its source's name, from the data. */
+  function tag(t) {
+    if (!t) return null;
+    var say = t.kind === "record" ? "Record: copied from " + t.source + ", which says it happened."
+      : t.kind === "plan" ? "Plan: copied from " + t.source + ". It has not happened yet."
+      : t.kind === "calculated" ? "Calculated: arithmetic only" + (t.from && t.from.length ? ", on numbers from " + t.from.join(" and ") : "") + "."
+      : "Estimate. What makes it one:" + (t.est || []).map(function (e) { return "\n" + e.t + (e.v ? ", " + usdPlain(e.v) : ""); }).join("") + (t.est && t.est.filter(function (e) { return e.v; }).length > 1 ? "\nTogether " + usdPlain(t.sum) : "");
+    say += (t.notes || []).map(function (n) { return "\n" + usdPlain(n[0]) + " of it " + n[1] + "."; }).join("");
+    return el("span", { class: "tag " + KIND[t.kind], "data-t": say, "data-kind": t.kind, tabindex: "0", text: t.kind === "record" || t.kind === "plan" ? t.source : t.kind === "calculated" ? "Calculated" : "Estimate" });
+  }
+  function tagFor(key) { var I = U.ctx.data.insight, all = I ? I.tags : U.ctx.data.tags; return all && all[key] ? tag(all[key]) : null; }
+  /** One number of the band at the top of a tab. o: { id, label, tag, value, title, tone, second, sub, big } */
+  function key(o) {
+    return el("div", { class: "key", id: o.id ? "key-" + o.id : null }, el("div", { class: "k" }, el("span", { text: o.label }), o.tag || null),
+      el("div", { class: "v" + (o.big ? " big" : "") + (o.tone ? " " + o.tone : "") }, el("span", { class: "vv", title: o.title || null }, o.value), o.second || null),
+      el("div", { class: "ks" }, o.sub || null));
+  }
+  function band(keys, cls) { return el("section", { class: "card band" + (cls ? " " + cls : "") }, keys); }
+  /** Whether a folded part is open is remembered while the page is open. Opening one draws nothing else again. */
+  function fold(id, title, body, cls) {
+    var open = U.ctx.state.open, d = el("details", { class: "fold" + (cls ? " " + cls : ""), "data-fold": id }, el("summary", { text: title })), drawn = false;
+    function draw() { if (!drawn) { drawn = true; add(d, typeof body === "function" ? body() : body); } }
+    if (open["f:" + id]) { d.open = true; draw(); }
+    d.addEventListener("toggle", function () { open["f:" + id] = d.open; if (d.open && !drawn) { draw(); window.BudgetCharts.drawAll(d); } });
+    return d;
+  }
+  /** The folded How this works of a card. Its words are in the rules (views.json, cards). */
+  function howFold(id, more) {
+    var text = ((U.ctx.data.views || {}).cards || {})[id];
+    return fold("how-" + id, "How this works", [text ? el("p", { text: text }) : el("p", { text: "The words for this card come with the next refresh." }), more || null], "how");
+  }
+  /** A card: a title that says what it shows, its tags, a corner, what it holds, and How this works. o: { title, tag, corner, cls, howMore } */
+  function box(id, o) {
+    var c = el("section", { class: "card" + (o.cls ? " " + o.cls : ""), "data-card": id, id: o.id || null },
+      el("div", { class: "hd" }, el("h2", { text: o.title }), o.tag || null, o.corner ? el("div", { class: "sp" }, o.corner) : null));
+    for (var i = 2; i < arguments.length; i++) add(c, arguments[i]);
+    add(c, howFold(id, o.howMore));
+    return c;
+  }
+  /** A row of a list with a label in front: what it is, then a line under it. */
+  function act(kind, label, text, sub, end) {
+    return el("div", { class: "act" }, el("span", { class: "tag " + kind, text: label }), el("div", { class: "at" }, el("span", { class: "b", text: text }), end || null, sub ? el("div", { class: "x" }, sub) : null));
+  }
+  function legend(list) { return el("div", { class: "legend" }, list.map(function (l) { return l ? el("span", null, el("i", { class: l[0] }), l[1], l[2] ? [" ", l[2]] : null) : null; })); }
+  function dollarsOf(d) { return usdPlain(d * 100); }
+
+  Object.assign(U, { tag: tag, tagFor: tagFor, key: key, band: band, fold: fold, howFold: howFold, box: box, act: act, legend: legend, dollarsOf: dollarsOf, addUp: addUp, el: el, add: add, plain: plain, amt: amt, exact: exact, usd: usd, usdPlain: usdPlain, usdOf: usdOf, split: split, wholeCents: wholeCents, num: num, overTd: overTd, together: together, cnt: cnt,
     pctTd: pctTd, dateTd: dateTd, td: td, th: th, card: card, flatten: flatten, table: table, more: more, caret: caret, wide: wide, pill: pill, mini: mini, toggle: toggle,
-    button: button, localStamp: localStamp, clickable: clickable, row: row, meter: meter, meterTd: meterTd, facts: facts, lead: lead, was: was, estMark: estMark, note: note, tabLink: tabLink, how: how, days: days, MISSING: MISSING });
+    button: button, localStamp: localStamp, clickable: clickable, row: row, meter: meter, meterTd: meterTd, facts: facts, was: was, estMark: estMark, note: note, tabLink: tabLink, how: how, days: days, MISSING: MISSING });
   window.BudgetUI = U;
 })();

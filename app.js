@@ -3,7 +3,7 @@
    every such word on screen comes from the data file. */
 (function () {
   "use strict";
-  var C = window.BudgetCore, S = window.BudgetStore, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs || {};
+  var C = window.BudgetCore, L = window.BudgetLogic, S = window.BudgetStore, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs || {};
   var SITE = window.BUDGET_SITE || {}, NAME = SITE.app_name || "Budget";
   var STORE_KEY = (SITE.storage_prefix || "budget-app") + "-store";
   var OLD_STORE = SITE.legacy_prefix ? SITE.legacy_prefix + "-store" : "";
@@ -12,7 +12,7 @@
   var index = null, loadProject = null, DATA = null, tabs = [], store = S.empty(), storeNote = "", saveProblem = "", loading = "", loadSeq = 0;
   var state = freshState();
 
-  function freshState() { return { tab: "", drill: null, under: [], howQuery: "", undo: null, ask: null, said: "", open: {}, sort: {}, what: {}, deal: {}, noteDraft: "" }; }
+  function freshState() { return { tab: "", drill: null, under: [], howQuery: "", undo: null, ask: null, said: "", open: {}, sort: {}, what: {}, deal: {}, typed: {}, raw: {}, bad: {}, noteDraft: "" }; }
   function fail(why, help) { return window.BudgetFail(why, help); }
 
   // ---------------------------------------------------------------- what the browser keeps
@@ -46,7 +46,7 @@
     store = next;
     try { window.localStorage.setItem(STORE_KEY, JSON.stringify(next)); saveProblem = ""; return true; }
     catch (e) {
-      saveProblem = "This browser would not save your last change: its storage is full or blocked. What is on screen is unchanged, but it will be lost when this window closes. Save a copy on the Status tab keeps it.";
+      saveProblem = "This browser would not save your last change: its storage is full or blocked. What is on screen is unchanged, but it will be lost when this window closes. Save a copy on How it works keeps it.";
       return false;
     }
   }
@@ -73,7 +73,7 @@
   }
   function open(data) {
     DATA = data;
-    tabs = C.tabsFor(data.views, data.stage);
+    tabs = L.tabsOf(data.views, data.stage, C.tabsFor(data.views, data.stage));
     if (!tabs.length) return fail("The published numbers name no tabs for this project. Tell Claude so they are published again.");
     var keep = state.tab, how = state.howQuery;
     state = freshState();
@@ -88,8 +88,10 @@
   }
 
   // ---------------------------------------------------------------- moving around
+  /** A tab of an earlier version opens where its content lives now. */
+  function home(key) { return tabs.some(function (t) { return t.key === key; }) ? key : L.homeOf(key, DATA && DATA.views); }
   function readHash() {
-    var want = (location.hash || "").replace(/^#/, "").split("/")[0];
+    var want = home((location.hash || "").replace(/^#/, "").split("/")[0]);
     if (tabs.some(function (t) { return t.key === want; })) state.tab = want;
   }
   /** Keeps the address in step with the screen. A new tab is a new step for the Back button; anything else rewrites the step. */
@@ -100,6 +102,7 @@
   function depth() { return (history.state && history.state.panel) || 0; }
   function go(tab) {
     var before = state.tab;
+    tab = home(tab);
     if (!tabs.some(function (t) { return t.key === tab; })) return;
     // leaving with a panel open: its step becomes a plain step of the tab, so Back from the next tab returns here
     if (depth()) { try { history.replaceState(null, "", "#" + before); } catch (e) { /* as above */ } }
@@ -108,8 +111,8 @@
     render();
     if (tab !== before) { var m = document.querySelector(".main"); if (m) m.scrollTop = 0; }
   }
-  function tabLabel(key) { var t = tabs.filter(function (x) { return x.key === key; })[0]; return t ? t.label : key; }
-  function tabOf(key) { return tabs.filter(function (x) { return x.key === key; })[0] || null; }
+  function tabLabel(key) { key = home(key); var t = tabs.filter(function (x) { return x.key === key; })[0]; return t ? t.label : key; }
+  function tabOf(key) { key = home(key); return tabs.filter(function (x) { return x.key === key; })[0] || null; }
 
   // ---------------------------------------------------------------- side panel, Undo, and questions that need an answer
   /** d: { title, sub, body: function returning nodes }. Opening the panel is a step for the Back button, so Back closes it and
@@ -179,7 +182,7 @@
     if (ctx.engine && ctx.engine.count) out.unshift({ id: "engine_on_load", level: "stop", tab: "proforma", title: "The page's own arithmetic does not match the published numbers",
       detail: "The page reruns every published sale case when it opens and must land within a cent. " + C.plural(ctx.engine.count, "case does", "cases do") + " not, so those figures show as missing.",
       fix: "Reload once. If it is still here, tell Claude.", items: ctx.engine.list.map(function (t) { return { t: t, v: null }; }) });
-    if (stale !== null) out.push({ id: "data_age", level: "look", tab: "status", title: C.fill(rule.title, { days: stale }), detail: rule.detail, fix: rule.fix, items: [] });
+    if (stale !== null) out.push({ id: "data_age", level: "look", tab: "how", title: C.fill(rule.title, { days: stale }), detail: rule.detail, fix: rule.fix, items: [] });
     var order = { stop: 0, fix: 1, look: 2 };
     return out.map(function (c, i) { return { c: c, i: i }; }).sort(function (a, b) { return order[a.c.level] - order[b.c.level] || a.i - b.i; }).map(function (x) { return x.c; });
   }
@@ -199,31 +202,28 @@
     var m = DATA.meta, checks = allChecks();
     var stops = checks.filter(function (c) { return c.level === "stop"; }).length, fixes = checks.filter(function (c) { return c.level === "fix"; }).length;
     var offTies = (DATA.ties || []).filter(function (t) { return !t.ok; }).length, stale = staleDays();
-    var status = stops ? el("button", { type: "button", class: "pill bad", onclick: function () { go("check"); } }, C.plural(stops, "problem stops", "problems stop") + " the numbers")
-      : offTies ? el("button", { type: "button", class: "pill bad", onclick: function () { go("status"); } }, C.plural(offTies, "source does", "sources do") + " not agree")
-      : stale !== null ? el("button", { type: "button", class: "pill warn", onclick: function () { go("check"); } }, "The numbers are " + stale + " days old")
-      : DATA.stage === "construction" ? el("button", { type: "button", class: "pill good", title: "All " + DATA.ties.length + " places where two sources should agree, do. Open Status.", onclick: function () { go("status"); } }, "Sources agree to the cent")
-      : null;
-    var sched = DATA.schedule && DATA.schedule.newest;
-    var through = m.as_of ? "Numbers through " + C.usDate(m.as_of) + (m.newest_payment ? ", newest payment " + C.usDate(m.newest_payment) : "") : "";
+    var status = stops ? el("button", { type: "button", class: "pill bad", onclick: function () { go(DATA.stage === "construction" ? "risks" : "how"); } }, C.plural(stops, "problem stops", "problems stop") + " the numbers")
+      : offTies ? el("button", { type: "button", class: "pill bad", onclick: function () { state.open["f:ties"] = true; go("how"); } }, C.plural(offTies, "source does", "sources do") + " not agree")
+      : stale !== null ? el("button", { type: "button", class: "pill warn", onclick: function () { go("how"); } }, "The numbers are " + stale + " days old") : null;
+    var sched = DATA.schedule && DATA.schedule.newest, read = L.newsOf(DATA).read_through;
+    var facts = [m.as_of ? "Numbers through " + C.usDate(m.as_of) : null, sched ? "Schedule of " + C.usDate(sched.date) : null, read ? "Emails read " + C.usDate(read) : null, "v" + window.BUDGET_APP_VERSION].filter(Boolean);
     var top = el("div", { class: "top" }, el("h1", { text: NAME }), picker(), loading ? el("span", { class: "where", text: "Opening " + loading + "..." }) : null, status,
-      el("button", { type: "button", class: "loaded", title: "Open Status.", onclick: function () { go("status"); } },
-        el("span", { class: "asof", text: through }), sched ? el("span", { class: "sep", text: "Schedule of " + C.usDate(sched.date) }) : null,
-        el("span", { class: "ver", text: "v" + window.BUDGET_APP_VERSION })));
+      el("button", { type: "button", class: "loaded", title: "Open How it works, where the dates and sources are.", onclick: function () { go("how"); }, text: facts.join(" \u00b7 ") }));
     var nav = el("nav", { class: "tabs", "aria-label": "Tabs" }, tabs.map(function (t) {
-      return [t.key === "how" ? el("span", { class: "gap" }) : null, el("button", { type: "button", class: state.tab === t.key ? "on" : null, "aria-current": state.tab === t.key ? "page" : null, "data-tab": t.key, onclick: function () { go(t.key); } }, t.label,
-        t.key === "check" && stops + fixes ? el("span", { class: "pill " + (stops ? "bad" : "warn") + " count", text: String(stops + fixes) }) : null)];
+      return el("button", { type: "button", class: state.tab === t.key ? "on" : null, "aria-current": state.tab === t.key ? "page" : null, "data-tab": t.key, onclick: function () { go(t.key); } }, t.label,
+        t.key === "risks" && stops + fixes ? el("span", { class: "count" + (stops ? " bad" : ""), title: C.plural(stops + fixes, "check", "checks") + " to act on", text: String(stops + fixes) }) : null);
     }));
-    ctx.checks = checks;
+    ctx.checks = checks; ctx.small = window.innerHeight < 860;
     var fn = T[state.tab + (state.tab === "proforma" && DATA.stage === "planning" ? "_planning" : "")];
     var scrollTop = (document.querySelector(".main") || {}).scrollTop || 0;
     var drillTop = (document.querySelector(".drill .scroll") || {}).scrollTop || 0;
     var a = document.activeElement, focusId = a && a.getAttribute ? a.getAttribute("data-f") : null, selStart = null, selEnd = null;
     if (focusId) { try { selStart = a.selectionStart; selEnd = a.selectionEnd; } catch (e) { /* not a text field */ } }
     var main = el("main", { class: "main tab-" + state.tab }, el("div", { class: "page" }, fn ? fn(ctx) : el("p", { text: "This tab is not available." })));
-    var warn = saveProblem || storeNote;
+    var warn = saveProblem || storeNote, old = DATA.stage === "construction" ? !DATA.insight : !DATA.deal.filled && !DATA.deal.comps;
     X.hideTip();
     app.replaceChildren.apply(app, [top, nav, warn ? el("div", { class: "banner", role: "alert", text: warn }) : null,
+      old ? el("div", { class: "banner info", id: "older", role: "status", text: "These numbers were built by version " + (m.builder_version || "1.0.0") + " of the app. What is new in this version shows after the next refresh: " + (DATA.stage === "construction" ? "tags, interest paid, possible savings, news and decisions from email, the rough tie and equity." : "where each filled-in input came from and the comps.") }) : null,
       state.said ? el("div", { class: "banner info", role: "status", text: state.said }) : null,
       el("div", { class: "body" }, main, drillPanel()), undoBar(), askBox()].filter(Boolean));
     app.hidden = false; startup.hidden = true;
@@ -236,11 +236,13 @@
     }
     X.drawAll(main);
   }
+  /** Marks this browser keeps for the project on screen: decision id to the date it was marked done. */
+  function doneMarks() { return (store.done || {})[DATA.id] || {}; }
 
   var ctx = {
     data: null, N: {}, W: {}, state: state, tabs: [], engine: null, checks: [],
     store: function () { return store; }, mutate: mutate, render: render, go: go, tabLabel: tabLabel, tabOf: tabOf,
-    openDrill: openDrill, closeDrill: closeDrill, offerUndo: offerUndo, ask: ask, today: todayIso, staleDays: staleDays,
+    done: doneMarks, openDrill: openDrill, closeDrill: closeDrill, offerUndo: offerUndo, ask: ask, today: todayIso, staleDays: staleDays,
     say: function (text) { state.said = text; }, index: function () { return index; }
   };
   U.ctx = ctx;
@@ -264,11 +266,11 @@
     render();
   });
   var resizeTimer = null;
-  window.addEventListener("resize", function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(function () { if (DATA && state.tab === "overview") render(); }, 120); });
+  window.addEventListener("resize", function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(function () { if (DATA) render(); }, 120); });
 
   window.BudgetApp = {
     begin: function (theIndex, loader) {
-      if (!C || !S || !U || !X) return fail("One of the app's files did not load.");
+      if (!C || !L || !S || !U || !X) return fail("One of the app's files did not load.");
       index = theIndex; loadProject = loader;
       store = readStorage();
       pick(store.pick, false);

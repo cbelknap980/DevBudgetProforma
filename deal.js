@@ -84,7 +84,8 @@
       r.left.push(left); r.balance.push(bal); r.dist.push(net - repaid); r.cashIn.push(e + call + left);
       r.yourIn.push(e + (m < mPre ? 1 : 1 - gcCalls) * (call + left)); r.closed.push(u);
     }
-    var landOut = returnFirst === "No" ? landCost : 0;
+    /* a mortgage on the land is paid off ahead of the partners: only the owner's equity in the land goes into the split */
+    var landOut = returnFirst === "No" ? Math.max(0, landCost - num(p.land_owed)) : 0;
     var refunded = sum(r.cashIn) - landOut, yourShare = refunded ? (sum(r.yourIn) - landOut) / refunded : 1;
     var yourDist = [], yourFlow = [], gcFlow = [], cum = 0, before = 0, peak = -Infinity, inSoFar = 0, outSoFar = 0;
     for (m = 0; m < n; m++) {
@@ -139,7 +140,8 @@
 
   function verdictOf(irr, margin, p) {
     if (irr.state !== "rate") return "FAIL";
-    if (irr.rate >= num(p.stretch) && margin >= num(p.min_margin)) return "STRONG";
+    var stretch = !(p.stretch === "" || p.stretch === null || p.stretch === undefined);       // blank: no STRONG reading, and nothing else changes
+    if (stretch && irr.rate >= num(p.stretch) && margin >= num(p.min_margin)) return "STRONG";
     if (irr.rate >= num(p.target) && margin >= num(p.min_margin)) return "PASS";
     return irr.rate >= num(p.target) ? "THIN MARGIN" : "FAIL";
   }
@@ -187,7 +189,56 @@
     return { ok: true, solo: solo, partner: partner };
   }
 
-  var api = { check: check, runCase: runCase, run: run, returnOf: returnOf, valueToday: valueToday, verdictOf: verdictOf, checkOf: checkOf, lastClosing: lastClosing };
+  // ---------------------------------------------------------------- the opening line
+  function withPrice(inputs, price) { return Object.assign({}, inputs, { price_unit: price, price_sf: "" }); }
+  function hardToPrice(inputs) { return num(inputs.hard_sf) * num(inputs.sf); }
+
+  /** The price a unit at which want(partner column) turns from under zero to zero or more, to a tenth of a cent. Null when none is found. */
+  function priceFor(inputs, cfg, want) {
+    var floor = 1000, low = floor, high = 2000, k, at = function (p) { return want(column(withPrice(inputs, p), cfg, true, runCase)); };
+    while (at(high) < 0) { low = high; high *= 2; if (high > 1e9) return null; }
+    if (low === floor && at(low) >= 0) return null;
+    for (k = 0; k < 70 && high - low > 0.0005; k++) { var mid = (low + high) / 2; if (at(mid) < 0) low = mid; else high = mid; }
+    return high;
+  }
+
+  /** The comps for a house of this size: { low, high, middle, ... }, or null when none on file is near it. */
+  function compsFor(comps, sf, within) {
+    if (!comps || !comps.sizes || !comps.sizes.length) return comps || null;
+    return comps.sizes.filter(function (c) { return Math.abs(sf - c.sf) <= c.sf * within; }).sort(function (a, b) { return Math.abs(sf - a.sf) - Math.abs(sf - b.sf); })[0] || null;
+  }
+  /** Does it work? Uses the owner's profit with the partner and the project's margin on cost, base case.
+   *  works: at the middle comp the margin is at or above the minimum. thin: not that, and his profit at the top comp is zero or more.
+   *  not: his profit at the top comp is below zero. */
+  function opening(inputs, comps, cfg) {
+    var problems = check(inputs, cfg);
+    if (problems.length) return { ok: false, problems: problems };
+    var out = { ok: true, break_even: priceFor(inputs, cfg, function (c) { return c.profit; }), min_margin: num(inputs.min_margin),
+      at_margin: priceFor(inputs, cfg, function (c) { return c.margin - num(inputs.min_margin); }),
+      down_break_even: priceFor(inputs, cfg, function (c) { return c.downside.profit; }) };
+    if (!comps) return Object.assign(out, { verdict: null });
+    var at = function (p) { return column(withPrice(inputs, p), cfg, true, runCase); };
+    var mid = at(comps.middle), top = at(comps.high), low = at(comps.low);
+    out.verdict = mid.margin >= num(inputs.min_margin) ? "works" : top.profit >= 0 ? "thin" : "not";
+    out.middle = { margin: mid.margin, profit: mid.profit, down: mid.downside.profit };
+    out.top = { profit: top.profit, down: top.downside.profit };
+    out.low = { profit: low.profit, down: low.downside.profit };
+    return out;
+  }
+
+  /** The cash the owner brings: all he puts in but the land he owns clear of its mortgage. A mortgage larger than the land adds what it is over by. Null when nobody has said what is owed. */
+  function cashIn(putIn, inputs) {
+    return inputs.land_owed === "" || inputs.land_owed === null || inputs.land_owed === undefined ? null : putIn - (num(inputs.land) - num(inputs.land_owed));
+  }
+
+  /** What a bank asks first, from the run's own figures. */
+  function bankAsks(inputs, side, open, comps) {
+    var s = side.snapshot, cost = s.total_before_interest + s.interest;
+    return { ltv: s.gross ? s.loan / s.gross : null, ltc: cost ? s.loan / cost : null, loan: s.loan,
+      break_even: open && open.break_even, over_top: open && open.break_even && comps ? open.break_even / comps.high - 1 : null, contingency: num(inputs.cont_pct) };
+  }
+
+  var api = { priceFor: priceFor, opening: opening, compsFor: compsFor, cashIn: cashIn, bankAsks: bankAsks, withPrice: withPrice, hardPerUnit: hardToPrice, check: check, runCase: runCase, run: run, returnOf: returnOf, valueToday: valueToday, verdictOf: verdictOf, checkOf: checkOf, lastClosing: lastClosing };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetDeal = api;
 })(typeof self !== "undefined" ? self : this);

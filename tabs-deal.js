@@ -1,9 +1,9 @@
-/* Pro-forma for a project in planning: a deal typed in, its results building alone and with a builder partner, and saved options
-   to compare. The arithmetic is deal.js and the list of inputs and results is the rules file the data carries. What is typed is kept
+/* Pro-forma for a project in planning: does it work at the comps, the five inputs that matter with the rest folded under them, what
+   the deal leaves with a builder partner, a grid of sale price against hard cost, what a bank would ask first, and saved options to compare. The arithmetic is deal.js and the list of inputs and results is the rules file the data carries. What is typed is kept
    in the browser as it is typed, one deal for each project in planning. */
 (function () {
   "use strict";
-  var C = window.BudgetCore, S = window.BudgetStore, U = window.BudgetUI, Dl = window.BudgetDeal, T = window.BudgetTabs = window.BudgetTabs || {};
+  var C = window.BudgetCore, L = window.BudgetLogic, S = window.BudgetStore, U = window.BudgetUI, Dl = window.BudgetDeal, T = window.BudgetTabs = window.BudgetTabs || {};
   var el = U.el, th = U.th, td = U.td;
   var VERDICT = { STRONG: "good", PASS: "good", "THIN MARGIN": "warn", FAIL: "bad" };
 
@@ -45,7 +45,7 @@
     if (typeof v !== "number") return String(v);
     if (d.kind === "percent") return String(+(v * 100).toFixed(6));
     if (d.kind === "money") return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
-    return String(v);
+    return d.kind === "number" && Math.abs(v) >= 1000 ? v.toLocaleString("en-US", { maximumFractionDigits: 6 }) : String(v);
   }
   function withUnit(d, v) {
     var t = shown(d, v);
@@ -95,7 +95,64 @@
   }
   function labelCell(row) { return el("td", { class: "rowlabel", title: row.explain || null, text: row.label }); }
 
-  // ---------------------------------------------------------------- the form
+  // ---------------------------------------------------------------- the five main inputs
+  var MAIN = ["units", "sf", "price_unit", "hard_sf", "land"], NAMES = { units: "Houses to sell", sf: "Finished SF each", price_unit: "Sale price each", hard_sf: "Hard cost", land: "Land value" };
+  function n(v) { return typeof v === "number" ? v : v === "" || v === null || v === undefined ? 0 : Number(v); }
+  function priceOf(inputs) { return n(inputs.price_unit) || n(inputs.price_sf) * n(inputs.sf); }
+  function mainKeys(rules) { return rules.main || MAIN; }
+  function dollars(v) { return "$" + C.dollars(Math.round(v) * 100); }
+  function perText(v) { return "$" + v.toFixed(2) + " per finished SF"; }
+  /** An input still at the value that was filled in for it, with where that value came from. */
+  function filledFor(ctx, w, key) {
+    var D = ctx.data.deal, t = (D.filled || {})[key], one = {}, two = {};
+    if (!t) return null;
+    one[key] = w.inputs[key]; two[key] = D.seed[key];
+    return S.sameInputs(one, two) ? t : null;
+  }
+  function dealTag(ctx, w) {
+    var D = ctx.data.deal, by = {}, est;
+    D.rules.inputs.forEach(function (d) { by[d.key] = d.label; });
+    est = Object.keys(D.filled || {}).filter(function (k) { return filledFor(ctx, w, k); }).map(function (k) { return { t: by[k] || k, v: null }; });
+    return est.length ? U.tag({ kind: "estimate", est: est }) : U.tag({ kind: "calculated", from: [D.source || ctx.W.deal_seed || "the starting inputs"] });
+  }
+  /** The units a main input is typed in: what one of them is worth in the engine's own input. */
+  function wayOf(ctx, key, inputs) {
+    var per = T.perSf(ctx), sf = n(inputs.sf), all = n(inputs.units) * sf;
+    if (key === "price_unit") return per && sf ? { show: priceOf(inputs) / sf, back: function (v) { return v * sf; }, two: true, other: dollars(priceOf(inputs)) + " a house" } : { show: priceOf(inputs) || "", back: function (v) { return v; }, other: sf ? perText(priceOf(inputs) / sf) : "" };
+    if (key === "hard_sf" && (inputs.hard_sf === "" || inputs.hard_sf === null)) return { show: "", back: function (v) { return per || !sf ? v : v / sf; }, other: "" };
+    if (key === "hard_sf") return per || !sf ? { show: n(inputs.hard_sf), back: function (v) { return v; }, two: true, other: sf ? dollars(n(inputs.hard_sf) * sf) + " a house" : "" } : { show: Math.round(n(inputs.hard_sf) * sf), back: function (v) { return v / sf; }, other: "A house, " + perText(n(inputs.hard_sf)) };
+    if (key === "land") return per && all ? { show: n(inputs.land) / all, back: function (v) { return v * all; }, two: true, other: dollars(n(inputs.land)) + " in all" } : { show: inputs.land, back: function (v) { return v; }, other: all ? "In all, " + perText(n(inputs.land) / all) : "" };
+    return { show: inputs[key], back: function (v) { return v; }, other: "" };
+  }
+  function mainField(ctx, key, w, bad) {
+    var st = ctx.state.deal, d = ctx.data.deal.rules.inputs.filter(function (x) { return x.key === key; })[0], raw = (st.raw || {})[key], way = wayOf(ctx, key, w.inputs), id = "in-" + key, fill = filledFor(ctx, w, key);
+    function show() { var x = wayOf(ctx, key, working(ctx).inputs); return x.show === "" || isNaN(x.show) ? shown(d, working(ctx).inputs[key]) : x.two ? x.show.toFixed(2) : shown(d, x.show); }
+    var box = el("input", { id: id, "data-f": id, "data-key": key, type: "text", inputmode: "decimal", autocomplete: "off", class: ((fill ? "need" : "") + (bad ? " bad" : "")).trim() || null, "aria-invalid": bad ? "true" : null, value: raw !== undefined ? raw : show(),
+      oninput: function (e) {
+        var now = working(ctx), inputs = clone(now.inputs), v = parse(d, e.target.value);
+        st.raw = st.raw || {}; st.raw[key] = e.target.value;
+        inputs[key] = typeof v === "number" ? wayOf(ctx, key, now.inputs).back(v) : v;
+        if (key === "price_unit") inputs.price_sf = "";
+        ctx.say(""); keep(ctx, inputs, now.from); ctx.render();
+      },
+      onblur: function (e) { if (st.raw) delete st.raw[key]; e.target.value = show(); } });
+    return el("div", { class: "inp" + (bad ? " bad" : "") }, el("label", { for: id, text: NAMES[key] || d.label }), box,
+      el("div", { class: "sm mut", id: "says-" + key, role: bad ? "alert" : null }, bad || [fill ? [U.tag({ kind: "estimate", est: [{ t: fill, v: null }] }), " "] : null, way.other, fill ? (way.other ? ". " : "") + fill + "." : null]));
+  }
+  function mainCard(ctx, w, run) {
+    var rules = ctx.data.deal.rules, bad = {}, main = mainKeys(rules), rest, filled, blank;
+    if (!run.ok) run.problems.forEach(function (p) { if (!bad[p.key]) bad[p.key] = p.message; });
+    /* the price a square foot is the same input as the sale price each: the switch above types either one */
+    main = main.concat(["price_sf"]);
+    rest = rules.inputs.filter(function (d) { return main.indexOf(d.key) === -1; });
+    filled = rest.filter(function (d) { return filledFor(ctx, w, d.key); }).length;
+    blank = rest.filter(function (d) { var v = w.inputs[d.key]; return !d.required && (v === "" || v === null || v === undefined); }).length;
+    if (rest.some(function (d) { return bad[d.key]; })) ctx.state.open["f:more-inputs"] = true;
+    return U.box("deal_inputs", { title: "The five that matter", cls: "inputs", corner: T.perToggle(ctx) }, mainKeys(rules).map(function (k) { return mainField(ctx, k, w, bad[k] || (k === "price_unit" ? bad.price_sf : null)); }),
+      U.fold("more-inputs", rest.length + " more inputs, " + (rest.some(function (d) { return bad[d.key]; }) ? "some still to fill in" : "already filled in"), function () { return [el("p", { class: "sm mut", text: (filled ? C.plural(filled, "is an estimate", "are estimates") + ", marked below. " : "") + (blank ? C.plural(blank, "is", "are") + " blank and can stay blank. " : "") + "The rest come from " + (ctx.data.deal.source || "the starting inputs") + "." }), form(ctx, w, bad, main)]; }));
+  }
+
+  // ---------------------------------------------------------------- the rest of the form
   function field(ctx, d, w, bad) {
     var st = ctx.state.deal, raw = (st.raw || {})[d.key], v = w.inputs[d.key], id = "in-" + d.key, box;
     if (d.kind === "yesno") {
@@ -108,26 +165,22 @@
         oninput: function (e) { typedIn(ctx, d, e.target.value); },
         onblur: function (e) { if (st.raw) delete st.raw[d.key]; e.target.value = shown(d, working(ctx).inputs[d.key]); } });
     }
-    return el("div", { class: "frow" + (bad ? " bad" : ""), title: bad || null }, el("label", { for: id, text: d.label }), box, el("span", { class: "unit", text: d.kind === "money" && d.unit === "$" ? "$" : d.unit || "" }));
+    return el("div", { class: "frow" + (bad ? " bad" : ""), title: bad || null }, el("label", { for: id, text: d.label }), box, el("span", { class: "unit", text: d.kind === "money" && d.unit === "$" ? "$" : d.unit || "" }),
+      filledFor(ctx, w, d.key) ? el("div", { class: "fill-note sm mut" }, U.tag({ kind: "estimate", est: [{ t: filledFor(ctx, w, d.key), v: null }] }), " " + filledFor(ctx, w, d.key)) : null, bad ? el("div", { class: "fill-note sm badt", text: bad }) : null);
   }
-  function form(ctx, w, run) {
-    var rules = ctx.data.deal.rules, bad = {};
-    if (!run.ok) run.problems.forEach(function (p) { if (!bad[p.key]) bad[p.key] = p.message; });
+  function form(ctx, w, bad, main) {
+    var rules = ctx.data.deal.rules;
     return el("div", { class: "dealform", id: "deal-form" }, rules.groups.map(function (g) {
-      var mine = rules.inputs.filter(function (d) { return d.group === g; });
-      var hint = (rules.one_of || []).filter(function (o) { return mine.some(function (d) { return o.keys.indexOf(d.key) !== -1; }); })[0];
-      return el("fieldset", { class: "fgroup" }, el("legend", { text: g }), mine.map(function (d) { return field(ctx, d, w, bad[d.key]); }),
-        hint && hint.hint ? el("p", { class: "fhint", text: hint.hint }) : null);
+      var mine = rules.inputs.filter(function (d) { return d.group === g && main.indexOf(d.key) === -1; });
+      if (!mine.length) return null;
+      return el("fieldset", { class: "fgroup" }, el("legend", { text: g }), mine.map(function (d) { return field(ctx, d, w, bad[d.key]); }));
     }));
   }
 
   // ---------------------------------------------------------------- results
-  function resultsCard(ctx, run) {
+  /** Every result of the workbook's own list, building alone and with the partner. */
+  function everyResult(ctx, run) {
     var rules = ctx.data.deal.rules, st = ctx.state.deal, cols = rules.columns, part = st.part || "results";
-    if (!run.ok) {
-      return U.card("No results yet", "Results show when every input passes its check.",
-        el("ul", { class: "problems", id: "deal-problems" }, run.problems.map(function (p) { return el("li", { "data-key": p.key, text: p.message }); })));
-    }
     function head() { return [th("")].concat(cols.map(function (c) { return th(c.label, true, c.explain); })); }
     function rows(list, pick, mark) {
       return list.map(function (row) {
@@ -145,9 +198,102 @@
         rules.downside_note ? el("p", { class: "sub", id: "deal-downside-note", text: rules.downside_note }) : null]
       : [el("table", { class: "tight results", id: "deal-snapshot" }, el("thead", null, el("tr", null, head())), el("tbody", null, rows(rules.snapshot, function (c) { return c.snapshot; }, "data-s"))),
         el("p", { class: "sub", text: rules.model_check })];
-    return U.card(null, null,
+    return [
       el("div", { class: "cardbar" }, U.toggle([["results", "Results and downside"], ["snapshot", "Deal snapshot and model check"]], part, function (k) { st.part = k; ctx.render(); }, "Which results"), U.how("Verdict", "How the verdict is set")),
-      body, el("p", { class: "sub", text: rules.simplified }));
+      body, el("p", { class: "sub", text: rules.simplified })];
+  }
+
+  // ---------------------------------------------------------------- does it work
+  /** Working out the break-even prices takes many runs, so an answer is kept until an input changes. */
+  function openingOf(ctx, inputs) {
+    var D = ctx.data.deal, st = ctx.state.deal, key = JSON.stringify(Object.assign({}, inputs, { price_unit: 0, price_sf: 0 }));
+    if (!st.openAt || st.openAt.key !== key) st.openAt = { key: key, got: Dl.opening(Dl.withPrice(inputs, priceOf(inputs) || 1), compsNow(ctx, inputs), D.rules) };
+    return st.openAt.got;
+  }
+  function compsNow(ctx, inputs) { var D = ctx.data.deal; return Dl.compsFor(D.comps, n(inputs.sf), (D.rules.opening || {}).size_within || 0); }
+  function sizesOf(comps) { var l = ((comps && comps.sizes) || []).map(function (c) { return C.dollars(c.sf * 100); }); return l.length > 1 ? l.slice(0, -1).join(", ") + " and " + l[l.length - 1] : l.join(""); }
+  function about(v) { return v === null || v === undefined ? el("b", { text: "no price" }) : el("b", null, U.usdOf(Math.round(v / 1000) * 100000, Math.round(v * 100))); }
+  function verdictCard(ctx, w, run) {
+    var D = ctx.data, deal = D.deal, rules = deal.rules, comps = compsNow(ctx, w.inputs), src = sourceOf(ctx, w), same = S.sameInputs(w.inputs, src.inputs), words = rules.opening || {}, o, says, sub;
+    if (!run.ok) return el("section", { class: "card verdict", id: "lead-deal" }, el("div", { class: "k", text: "Does it work?" }), el("div", { class: "v big", text: "No result" }), el("p", { class: "note bad", id: "lead-problem", text: run.problems[0].message }));
+    o = openingOf(ctx, w.inputs);
+    says = o.verdict ? (words[o.verdict] || {}).label || { works: "Works", thin: "Thin", not: "Not at today's comps" }[o.verdict] : deal.comps ? (words.no_comps || {}).label || "No comps for this size" : "No comps to measure against";
+    sub = [el("span", null, "Each house has to sell for about ", el("span", { id: "need-even" }, about(o.break_even)), " for you to break even and ", el("span", { id: "need-margin" }, about(o.at_margin)), " for a " + C.percent(o.min_margin, 0) + " margin on cost."),
+      comps ? el("span", { id: "comps-say" }, " The comps" + (comps.sf ? " for a house of about " + C.dollars(comps.sf * 100) + " finished SF" : "") + " say ", U.usdPlain(comps.low * 100), " to ", U.usdPlain(comps.high * 100), priceOf(w.inputs) > comps.high ? ", so the price in the box is above every one." : priceOf(w.inputs) < comps.low ? ", so the price in the box is below every one." : ".")
+        : deal.comps ? el("span", { id: "comps-say" }, " The comps on file are for houses of " + sizesOf(deal.comps) + " finished SF, not this size, so nothing here says what it would sell for.") : null,
+      el("span", { id: "need-down" }, " In the downside you break even at ", about(o.down_break_even), comps && o.down_break_even !== null ? o.down_break_even > comps.high ? ", above every comp." : o.down_break_even > comps.middle ? ", above the middle comp." : o.down_break_even < comps.low ? ", below every comp." : ", inside the comps." : ".")];
+    return el("section", { class: "card verdict", id: "lead-deal", "data-verdict": o.verdict }, el("div", { class: "hd" }, el("div", { class: "k", text: "Does it work?" }), dealTag(ctx, w), el("div", { class: "sp" }, U.how("Does it work"))),
+      el("div", { class: "v big " + ({ works: "goodt", thin: "warnt", not: "badt" }[o.verdict] || ""), text: says }), el("p", { class: "vsub" }, sub),
+      same ? el("p", { class: "sm mut", text: src.option ? "This is the option " + src.name + " as saved." : comps && comps.source ? "Comps from " + comps.source + ". Land counts at its value in every number here, so part of a loss is land value and not cash." : "These are the starting inputs." }) : wasLine(ctx, w, src, rules));
+  }
+  function wasLine(ctx, w, src, rules) {
+    var base = Dl.run(src.inputs, rules), was = base.ok ? Math.round(base.partner.profit * 100) : null;
+    return el("p", { class: "sm mut", id: "deal-was" }, src.option ? "The option " + src.name + " as saved leaves you " : "The starting inputs leave you ", was === null ? "no result" : el("b", null, U.usd(was)), was === null ? "." : ", base case with a partner.");
+  }
+
+  // ---------------------------------------------------------------- what it leaves, by price and by hard cost
+  function profitText(v) { return el("span", { class: v < 0 ? "badt" : null, title: U.exact(Math.round(v * 100)), text: U.usdPlain(Math.round(v * 100)) }); }
+  function keyResults(ctx, run, w) {
+    var rules = ctx.data.deal.rules, r = run.partner, R = rules.return;
+    function line(label, key, a, b, cls) { return el("tr", { "data-row": key, class: cls || null }, el("td", { text: label }), el("td", { class: "num", "data-k": key + "-base" }, a), el("td", { class: "num", "data-k": key + "-downside" }, b)); }
+    function ret(irr) { var t = retText(irr, R); return el("span", { class: t.cls === "" ? null : "badt", title: t.text, text: irr && irr.state === "rate" ? t.text : irr && irr.state === "lost" ? "Money lost" : "None" }); }
+    function times(m) { return m === null || m === undefined ? U.MISSING : m.toFixed(2) + "x"; }
+    var cash = Dl.cashIn(r.peak, w.inputs), clear = n(w.inputs.land) - n(w.inputs.land_owed);
+    return U.box("deal_results", { title: "Results with a builder partner", tag: dealTag(ctx, w) }, el("table", { class: "results2", id: "deal-key" }, el("thead", null, el("tr", null, th(""), th("Base", true), th("Downside", true))), el("tbody", null,
+      line("Your profit", "profit", profitText(r.profit), profitText(r.downside.profit), "first"),
+      line("Cash and land you put in", "peak", U.usd(Math.round(r.peak * 100)), U.usd(Math.round(r.downside.peak * 100))),
+      cash !== null ? line("Cash you bring", "cash", U.usd(Math.round(cash * 100)), U.usd(Math.round(Dl.cashIn(r.downside.peak, w.inputs) * 100))) : null,
+      line("Return a year (IRR)", "irr", ret(r.irr), ret(r.downside.irr)),
+      line("Money back per dollar in", "multiple", times(r.multiple), times(r.downside.irr.multiple)),
+      line("Project margin on cost", "margin", el("span", { class: r.margin < 0 ? "badt" : null, text: C.percent(r.margin, 1) }), el("span", { class: r.downside.margin < 0 ? "badt" : null, text: C.percent(r.downside.margin, 1) })))),
+      el("p", { class: "sm mut" }, "Loan ", U.usd(Math.round(r.snapshot.loan * 100)), " and interest ", U.usd(Math.round(r.snapshot.interest * 100)), " in the base case. Downside: price " + C.percent(n(w.inputs.d_price), 0) + ", hard cost +" + C.percent(n(w.inputs.d_hard), 0) + ", " + n(w.inputs.d_months) + " more months."),
+      n(w.inputs.land_owed) ? el("p", { class: "sm mut", id: "land-owed-note" }, "The " + U.usdPlain(n(w.inputs.land_owed) * 100) + " mortgage on the land is paid off when the construction loan closes, and the job then needs that much more from you in cash. ",
+        clear >= 0 ? "That leaves " + U.usdPlain(clear * 100) + " of the land as yours" + (w.inputs.return_first === "No" ? ", and only that much of it goes into the split with your partner." : ".")
+          : "The land is worth " + U.usdPlain(-clear * 100) + " less than its mortgage here, and you bring that in cash too.") : null,
+      U.fold("every-result", "Every result, building alone too", function () { return everyResult(ctx, run); }));
+  }
+  /** The prices the tables run over: the comps, the typed price, and steps above the top comp. */
+  function pricesFor(ctx, inputs) {
+    var D = ctx.data.deal, comps = compsNow(ctx, inputs), G = D.rules.grid || { hard: [-0.2, -0.1, 0, 0.1], prices: [1.15, 1.25, 1.35] }, now = priceOf(inputs), list = [], out = [];
+    if (comps) list = [[comps.low, "comps, low"], [comps.middle, "comps, middle"], [comps.high, "comps, high"]].concat(G.prices.map(function (f) { return [Math.round(comps.high * f / 10000) * 10000, ""]; }));
+    else if (D.comps) list = [0.8, 0.9, 1.1, 1.2].map(function (f) { return [Math.round(now * f / 10000) * 10000, ""]; });
+    else list = [[now * 0.9, ""], [now * 1.1, ""], [now * 1.2, ""]];
+    list.push([now, "on screen"]);
+    list.sort(function (a, b) { return a[0] - b[0]; }).forEach(function (x) { var last = out[out.length - 1]; if (last && Math.abs(last[0] - x[0]) < 0.5) { if (x[1]) last[1] = last[1] && last[1] !== "on screen" ? last[1] : x[1]; } else out.push(x.slice()); });
+    return { list: out, hard: G.hard, now: now };
+  }
+  function perHouse(ctx, v, inputs) { return T.perSf(ctx) && n(inputs.sf) ? "$" + (v / n(inputs.sf)).toFixed(0) + " per SF" : dollars(v); }
+  function setInputs(ctx, change) { var w = working(ctx); ctx.state.deal.raw = {}; keep(ctx, Object.assign(clone(w.inputs), change), w.from); ctx.render(); }
+  function priceCard(ctx, w) {
+    var D = ctx.data.deal, P2 = pricesFor(ctx, w.inputs);
+    return U.box("deal_prices", { title: "Your profit by sale price", tag: dealTag(ctx, w) }, U.table("tight prices", [th(T.perSf(ctx) ? "Price per SF" : "Price a house"), th("Base", true), th("Downside", true)], P2.list.map(function (x) {
+      var r = Dl.run(Dl.withPrice(w.inputs, x[0]), D.rules), on = Math.abs(x[0] - P2.now) < 0.5;
+      return U.row("click" + (on ? " on" : ""), function () { setInputs(ctx, { price_unit: x[0], price_sf: "" }); }, el("td", { "data-price": x[0] }, perHouse(ctx, x[0], w.inputs), x[1] ? el("span", { class: "sm mut", text: "  " + x[1] }) : null),
+        el("td", { class: "num" }, r.ok ? profitText(r.partner.profit) : U.MISSING), el("td", { class: "num" }, r.ok ? profitText(r.partner.downside.profit) : U.MISSING));
+    }), null, true, { asIs: true }), el("p", { class: "sm mut", text: "Click a price to put it in the box." }));
+  }
+  function heatCard(ctx, w) {
+    var D = ctx.data.deal, P2 = pricesFor(ctx, w.inputs), hard = n(w.inputs.hard_sf), most = 1;
+    var vals = P2.hard.map(function (h) { return P2.list.map(function (x) { var r = Dl.run(Object.assign(Dl.withPrice(w.inputs, x[0]), { hard_sf: hard * (1 + h) }), D.rules); if (r.ok) most = Math.max(most, Math.abs(r.partner.profit)); return r.ok ? r.partner.profit : null; }); });
+    return U.box("deal_grid", { title: "Your profit: sale price against hard cost", tag: dealTag(ctx, w) }, el("table", { class: "heat", id: "deal-heat" }, el("thead", null, el("tr", null, th("Hard cost"), P2.list.map(function (x) { return el("th", { text: T.perSf(ctx) ? perHouse(ctx, x[0], w.inputs) : T.thousands(x[0]) }); }))),
+      el("tbody", null, P2.hard.map(function (h, i) { return el("tr", null, el("th", { title: (h ? (h > 0 ? "+" : "") + Math.round(h * 100) + "% " : "As typed, ") + perText(hard * (1 + h)) }, T.perSf(ctx) ? "$" + (hard * (1 + h)).toFixed(0) + " per SF" : dollars(hard * (1 + h) * n(w.inputs.sf))), P2.list.map(function (x, j) {
+        var v = vals[i][j], now = h === 0 && Math.abs(x[0] - P2.now) < 0.5;
+        if (v === null) return el("td", { class: "cannot", text: "none" });
+        var props = U.clickable("click" + (now ? " now" : ""), function () { setInputs(ctx, { price_unit: x[0], price_sf: "", hard_sf: hard * (1 + h) }); });
+        props.style = "background:" + (v < 0 ? "rgba(214,58,53," : "rgba(37,125,224,") + (0.07 + Math.abs(v) / most * 0.38).toFixed(3) + ")"; props["data-cell"] = i + "-" + j; props["data-v"] = Math.round(v * 100); props.title = U.exact(Math.round(v * 100));
+        return el("td", props, (v < 0 ? "-" : "") + "$" + (Math.abs(v) >= 999500 ? C.compact(Math.abs(v) * 100, 2) : Math.round(Math.abs(v) / 1000) + "K"));
+      })); }))), el("p", { class: "sm mut", text: "Hard cost " + (T.perSf(ctx) ? "per finished SF" : "a house") + ", at the typed cost and " + P2.hard.filter(Boolean).map(function (h) { return (h > 0 ? "+" : "") + Math.round(h * 100) + "%"; }).join(", ") + ". Every cell is the base timeline, with the partner." }));
+  }
+  function bankCard(ctx, w, run) {
+    var D = ctx.data.deal, o = openingOf(ctx, w.inputs), b = Dl.bankAsks(w.inputs, run.partner, o, compsNow(ctx, w.inputs)), g = D.guideline;
+    function line(key, name, v, reads) { return el("tr", { "data-watch": key }, el("td", { text: name }), el("td", { class: "num b" }, v === null || v === undefined ? U.MISSING : v), el("td", { class: "mut" }, reads)); }
+    function pct(x, d) { return x === null || x === undefined ? null : C.percent(x, d === undefined ? 1 : d); }
+    return U.box("deal_bank", { title: "What a bank would ask first", tag: dealTag(ctx, w), howMore: g ? el("p", { text: g.text + " (" + g.source + ")." }) : null }, el("table", { class: "tight", id: "deal-bank" }, el("thead", null, el("tr", null, th("Test"), th("Here", true), th("Beside it"))), el("tbody", null,
+      line("ltv", "Loan to value", pct(b.ltv), g ? g.text + "." : "The loan against what the houses sell for."),
+      line("ltc", "Loan to total cost", pct(b.ltc), "The rest is yours and your partner's to bring, land included."),
+      line("even", "Break-even against the top comp", b.over_top === null || b.over_top === undefined ? null : pct(Math.abs(b.over_top)) + (b.over_top > 0 ? " above" : " below"), "Below the comps is where you want it."),
+      line("contingency", "Contingency on hard cost", pct(b.contingency, 0), "Set in the inputs."),
+      line("presold", "Houses sold before they are built", "None on file", "A presale makes the loan easier to get."))));
   }
 
   // ---------------------------------------------------------------- saving and opening
@@ -260,7 +406,7 @@
     var head = [th("Compare"), th("Option")];
     rules.columns.forEach(function (c) { head.push(th("Return a year, " + c.label.toLowerCase(), true, c.explain)); head.push(th("Verdict")); });
     head.push(th("Saved", false, null, "date")); head.push(th(""));
-    return U.card("Saved options", "Kept in this browser. Tick up to " + max + " to compare them side by side. Save a copy on the Status tab writes them to a file.",
+    return U.card("Saved options", "Kept in this browser. Tick up to " + max + " to compare them side by side. Save a copy on How it works writes them to a file.",
       U.table("tight options", head, rows, "options"),
       st.compareSays ? el("p", { class: "says bad", id: "compare-says", role: "alert", text: st.compareSays }) : null, U.how("Saved options"));
   }
@@ -293,29 +439,10 @@
   // ---------------------------------------------------------------- the tab
   T.proforma_planning = function (ctx) {
     var D = ctx.data, rules = D.deal.rules, st = ctx.state.deal, w = working(ctx), run = Dl.run(w.inputs, rules), view = st.view || "deal";
-    var first = rules.columns[0], other = rules.columns.slice(1), src = sourceOf(ctx, w), R = rules.return;
-    var big, neg = false, chips = [], was;
-    if (run.ok) {
-      var mine = run[first.key], r = retText(mine.irr, R);
-      big = r.text; neg = mine.irr.state !== "rate" || mine.irr.rate < 0;
-      chips = [el("span", { class: "chip", text: first.label.toLowerCase() }), verdictPill(mine.verdict, rules)].concat(other.map(function (c) {
-        return el("span", { class: "chip", id: "lead-" + c.key }, c.label + ": ", el("b", { text: retText(run[c.key].irr, R).text }), " ", verdictPill(run[c.key].verdict, rules, true));
-      }));
-    } else {
-      big = "No result"; neg = true;
-      chips = [el("span", { class: "chip bad", id: "lead-problem", text: run.problems[0].message })];
-    }
-    if (S.sameInputs(w.inputs, src.inputs)) was = el("p", { class: "was", text: src.option ? "This is the option " + src.name + " as saved." : "These are the starting inputs. " + (D.deal.seed_note || "") });
-    else {
-      var base = Dl.run(src.inputs, rules);
-      was = el("p", { class: "was", id: "deal-was" }, (src.option ? "The option " + src.name + " as saved gives " : "The starting inputs give "),
-        el("b", { text: base.ok ? retText(base[first.key].irr, R).text : "no result" }), base.ok ? " a year " + first.label.toLowerCase() + "." : ".");
-    }
-    var lead = U.lead({ label: (ctx.tabOf("proforma") || {}).lead_planning || "", big: big, neg: neg, chips: chips, was: was,
-      explain: rules.about, side: U.how("Deal inputs", "How a deal is worked out") });
-    lead.id = "lead-deal";
-    var bar = seedButtonId(dealBar(ctx, w));
-    if (view === "options") return [lead, bar, optionsCard(ctx), compareCard(ctx)];
-    return [lead, bar, el("div", { class: "dealgrid" }, el("div", { class: "card dealinputs" }, form(ctx, w, run)), resultsCard(ctx, run))];
+    var bar = seedButtonId(dealBar(ctx, w)), top = verdictCard(ctx, w, run);
+    if (view === "options") return [top, bar, optionsCard(ctx), compareCard(ctx)];
+    if (!run.ok) return [top, bar, el("div", { class: "pf3" }, mainCard(ctx, w, run), U.box("deal_results", { title: "No results yet" }, el("p", { class: "sub", text: "Results show when every input passes its check." }),
+      el("ul", { class: "problems", id: "deal-problems" }, run.problems.map(function (p) { return el("li", { "data-key": p.key, text: p.message }); }))))];
+    return [top, bar, el("div", { class: "pf3" }, mainCard(ctx, w, run), el("div", { class: "stack" }, keyResults(ctx, run, w), bankCard(ctx, w, run)), el("div", { class: "stack" }, heatCard(ctx, w), priceCard(ctx, w))), D.deal.seed_note ? U.fold("seed-note", "Where the starting inputs come from", el("p", { class: "sub", text: D.deal.seed_note }), "card") : null];
   };
 })();

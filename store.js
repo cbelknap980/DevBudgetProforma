@@ -1,12 +1,13 @@
 /* What the browser keeps for this app: notes, the project last picked, a typed sale price for each project under construction,
-   the deal as typed for each project in planning, and the options saved from it. Pure functions: nothing here touches the page
+   the deal as typed for each project in planning, the options saved from it, the decisions marked done, and how two things were last
+   set: the update steps folded or not, and prices in total or per square foot. Pure functions: nothing here touches the page
    or the browser's storage, so every one is unit tested (tests/store.test.js). The page reads the stored text, hands it to
    these functions and writes back what they return. */
 (function (root) {
   "use strict";
   var SCHEMA = 2, KIND = "development budget and pro-forma copy";
 
-  function empty() { return { schema: SCHEMA, notes: [], pick: "", prices: {}, deals: {}, options: {} }; }
+  function empty() { return { schema: SCHEMA, notes: [], pick: "", prices: {}, deals: {}, options: {}, done: {}, strip: false, per: "total" }; }
   function isObject(x) { return !!x && typeof x === "object" && !Array.isArray(x); }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
 
@@ -21,6 +22,16 @@
       var list = (Array.isArray(byProject[p]) ? byProject[p] : []).filter(function (o) { return o && typeof o.name === "string" && o.name.trim() && isObject(o.inputs); })
         .map(function (o) { return { name: o.name.trim(), inputs: clone(o.inputs), saved_at: typeof o.saved_at === "string" ? o.saved_at : "" }; });
       if (list.length) out[p] = list;
+    });
+    return out;
+  }
+
+  /** Done marks: { project: { decision id: the date it was marked } }. */
+  function cleanDone(byProject) {
+    var out = {};
+    if (isObject(byProject)) Object.keys(byProject).forEach(function (p) {
+      if (!isObject(byProject[p])) return;
+      Object.keys(byProject[p]).forEach(function (id) { var at = byProject[p][id]; if (typeof at === "string" && /^\d{4}-\d\d-\d\d$/.test(at)) (out[p] = out[p] || {})[id] = at; });
     });
     return out;
   }
@@ -46,6 +57,9 @@
       if (isObject(d) && isObject(d.inputs)) s.deals[p] = { inputs: clone(d.inputs), from: typeof d.from === "string" ? d.from : "", changed: !!d.changed };
     });
     s.options = cleanOptions(raw.options);
+    s.done = cleanDone(raw.done);
+    s.strip = raw.strip === true;
+    s.per = raw.per === "sf" ? "sf" : "total";
     return out;
   }
 
@@ -125,20 +139,20 @@
     return { ok: true, store: out, name: to };
   }
 
-  /** The text of a copy file: every option and every note. The key, the pick and typed prices stay in the browser. */
+  /** The text of a copy file: every option, every note and every done mark. The key, the pick and typed prices stay in the browser. */
   function copyText(store, now) {
-    return JSON.stringify({ kind: KIND, schema: SCHEMA, saved_at: now || "", options: store.options, notes: store.notes, deals: store.deals }, null, 1);
+    return JSON.stringify({ kind: KIND, schema: SCHEMA, saved_at: now || "", options: store.options, notes: store.notes, deals: store.deals, done: store.done || {} }, null, 1);
   }
 
   /** Add a copy file's options and notes to what is there. Nothing already there is replaced: an option the same in name and
    *  inputs is skipped, a clash of names with different inputs keeps both, and a note already there word for word is skipped.
-   *  Returns { ok: false, why } for a file that is not a copy, else { ok, store, added: { options: [[project, name]], notes: [text] }, skipped }. */
+   *  Returns { ok: false, why } for a file that is not a copy, else { ok, store, added: { options: [[project, name]], notes: [text], done: [[project, id]] }, skipped }. */
   function bringBack(store, text) {
     var raw;
     try { raw = JSON.parse(text); } catch (e) { raw = null; }
     if (!isObject(raw) || raw.kind !== KIND) return { ok: false, why: "That file is not a copy saved from this app, so nothing was changed." };
     if (raw.schema !== 1 && raw.schema !== SCHEMA) return { ok: false, why: "That copy was saved by a newer version of the app, so nothing was changed." };
-    var out = clone(store), added = { options: [], notes: [] }, skipped = 0, options = cleanOptions(raw.options);
+    var out = clone(store), added = { options: [], notes: [], done: [] }, skipped = 0, options = cleanOptions(raw.options);
     Object.keys(options).forEach(function (p) {
       options[p].forEach(function (o) {
         var had = find(out, p, o.name);
@@ -156,6 +170,12 @@
       if (out.notes.some(function (h) { return h.text === n.text; })) { skipped++; return; }
       out.notes.push(n); added.notes.push(n.text);
     });
+    var done = cleanDone(raw.done);
+    out.done = out.done || {};
+    Object.keys(done).forEach(function (p) { Object.keys(done[p]).forEach(function (id) {
+      if (out.done[p] && out.done[p][id]) { skipped++; return; }
+      (out.done[p] = out.done[p] || {})[id] = done[p][id]; added.done.push([p, id]);
+    }); });
     return { ok: true, store: out, added: added, skipped: skipped };
   }
 
@@ -169,6 +189,7 @@
     added.notes.forEach(function (text) {
       for (var i = out.notes.length - 1; i >= 0; i--) if (out.notes[i].text === text) { out.notes.splice(i, 1); break; }
     });
+    (added.done || []).forEach(function (pair) { if (out.done && out.done[pair[0]]) { delete out.done[pair[0]][pair[1]]; if (!Object.keys(out.done[pair[0]]).length) delete out.done[pair[0]]; } });
     return out;
   }
 

@@ -1,254 +1,264 @@
-/* Overview, Budget, Contract, Draws, Loan, Overruns and risks. Every figure here was worked out by the builder: these screens
-   only lay it out. Names of people and companies come from the data file (ctx.N), never from this file. */
+/* Overview, Budget, Draws and loan. Every figure here was worked out by the builder: these screens only lay it out. Names of
+   people and companies come from the data file (ctx.N, ctx.W), never from this file. */
 (function () {
   "use strict";
-  var C = window.BudgetCore, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs = window.BudgetTabs || {};
+  var C = window.BudgetCore, L = window.BudgetLogic, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs = window.BudgetTabs || {};
   var el = U.el, usd = U.usd, th = U.th, td = U.td, num = U.num;
 
-  function leadLabel(ctx, key, alt) { var t = ctx.tabOf(key); return (t && (alt && t[alt] || t.lead)) || ""; }
-  function prev(ctx) { return ctx.data.previous && ctx.data.previous.headline ? ctx.data.previous : null; }
-  function wasOf(ctx, key, kind) {
-    var p = prev(ctx);
-    return U.was(ctx.data.headline[key], p ? p.headline[key] : null, p ? p.as_of : null, kind || "money");
-  }
-  function overPill(over) {
-    if (over >= 100) return U.pill("warn", "Over");
-    if (over <= -100) return U.pill("good", "Under");
-    return U.pill("good", "On budget");
-  }
-  function overWords(over, budget) {
-    var w = U.together(budget + over, [budget, over]);
-    if (over >= 100) return w(over) + " over the " + w(budget) + " budget";
-    if (over <= -100) return w(-over) + " under the " + w(budget) + " budget";
-    return "On the " + usd(budget) + " budget";
-  }
+  function day(iso) { return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000; }
+  function lower(t) { return t.charAt(0).toLowerCase() + t.slice(1); }
+  function upper(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+  /** The whole budget as a tree with the dollars each row shows, worked out once for each data file. */
+  T.costs = function (ctx) { if (ctx.costsFor !== ctx.data) { ctx.costsFor = ctx.data; ctx.costs = L.budgetTree(ctx.data); } return ctx.costs; };
+  /** What a card says when the numbers on file were built before the card existed. */
+  T.later = function () { return U.note("Shows after the next refresh. These numbers were built by an earlier version."); };
+
   function finishedWords(f) { return f ? "Finished, said " + f.who + " on " + C.usDate(f.date) + " (" + f.source + ")" : ""; }
-  /** The finished mark on a contract line, with who said so and when in view. */
   function finishedMark(f) { return U.mini(f ? "finished: " + f.who + ", " + C.usDate(f.date) : "finished", "good", finishedWords(f)); }
   function payTable(lines, sortId) {
     if (!lines || !lines.length) return U.note("No payments on file.");
     return U.table("tight", [th("Date", false, null, "date"), th("Paid to"), th("Amount", true), th("Note")],
       lines.map(function (p) { return el("tr", null, U.dateTd(p.d), td(p.p), num(p.v), td(p.n, "quiet")); }), sortId);
   }
-
-  // ---------------------------------------------------------------- the schedule lead, shared by Overview and Schedule
-  /** The Schedule tab's lead number, in both states: plan only, and with a newer schedule loaded. */
-  T.scheduleLead = function (ctx) {
-    var s = ctx.data.schedule, t = ctx.tabOf("schedule") || {};
-    if (s.plan_only) return { label: t.lead_plan_only || t.lead, big: U.days(s.days_left, "working day left in the plan", "working days left in the plan"), n: s.days_left, neg: false,
-      line: "The plan finishes " + C.usDate(s.plan.finish) + ". Counted from the day after " + C.usDate(ctx.data.meta.as_of) + ".", planOnly: true };
-    var d = s.days_behind, cal = s.calendar_days_behind;
-    var big = d === null || d === undefined ? U.days(Math.abs(cal), "calendar day ", "calendar days ") + (cal > 0 ? "behind" : cal < 0 ? "ahead" : "on the plan")
-      : d > 0 ? U.days(d, "working day behind", "working days behind") : d < 0 ? U.days(-d, "working day ahead", "working days ahead") : "On the plan";
-    return { label: t.lead, big: big, n: d, neg: (d === null || d === undefined ? cal : d) > 0,
-      line: "Finish " + C.usDate(s.newest.finish) + " against " + C.usDate(s.plan.finish) + " in the plan." + (d === null || d === undefined ? " The schedule's list of working days does not reach both dates, so working days cannot be counted." : ""), planOnly: false };
-  };
-
-  /** Plan against newest, as bars on one time axis. lines: schedule lines; today: the date of the numbers. */
-  T.gantt = function (ctx, lines, max, onSchedule) {
-    var s = ctx.data.schedule, show = lines.slice(0, max);
-    if (!show.length) return U.note("No schedule lines to show.");
-    show.sort(function (a, b) { var x = a.plan_start || a.start || "", y = b.plan_start || b.start || ""; return x < y ? -1 : x > y ? 1 : 0; });
-    var t0 = Infinity, t1 = -Infinity;
-    function day(iso) { return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000; }
-    show.forEach(function (l) { [l.plan_start, l.plan_finish, l.start, l.finish].forEach(function (d) { if (d) { t0 = Math.min(t0, day(d)); t1 = Math.max(t1, day(d) + 1); } }); });
-    var today = day(ctx.data.meta.as_of);
-    t0 = Math.min(t0, today - 1); t1 = Math.max(t1, today + 2);
-    var span = Math.max(1, t1 - t0);
-    function bar(cls, a, b, tip) {
-      if (!a || !b) return null;
-      return el("div", { class: "gbar " + cls, title: tip, style: "left:" + ((day(a) - t0) / span * 100).toFixed(2) + "%;width:" + Math.max(0.6, (day(b) + 1 - day(a)) / span * 100).toFixed(2) + "%" });
-    }
-    var rows = show.map(function (l) {
-      return el("div", { class: "grow" }, el("div", { class: "gname", title: l.name + (l.sub ? ", " + l.sub : ""), text: l.name }),
-        el("div", { class: "gtrack" },
-          bar("plan", l.plan_start, l.plan_finish, "Plan: " + C.usDate(l.plan_start) + " to " + C.usDate(l.plan_finish)),
-          s.plan_only ? null : bar("new" + (l.late ? " late" : ""), l.start, l.finish, "Newest: " + C.usDate(l.start) + " to " + C.usDate(l.finish) + (l.late ? ". Late to start." : ""))));
-    });
-    var mark = el("div", { class: "gtoday", style: "left:" + ((today - t0) / span * 100).toFixed(2) + "%", title: "The date of the numbers, " + C.usDate(ctx.data.meta.as_of) });
-    // one tick for each month on the axis, named below the bars; every third month when the axis is long
-    var ticks = [], first = new Date(t0 * 86400000), y = first.getUTCFullYear(), m = first.getUTCMonth(), months = Math.round(span / 30.4), every = months > 14 ? 3 : 1;
-    var NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    for (var k = 0; k < 400; k++) {
-      var at = Date.UTC(y, m, 1) / 86400000;
-      if (at > t1) break;
-      if (at >= t0 && m % every === 0) ticks.push(el("div", { class: "gtick", style: "left:" + ((at - t0) / span * 100).toFixed(2) + "%" }, el("span", { text: NAMES[m] + (m === 0 || !ticks.length ? " " + y : "") })));
-      m++; if (m > 11) { m = 0; y++; }
-    }
-    return el("div", { class: "gantt" + (s.plan_only ? " planonly" : "") }, el("div", { class: "grows" }, rows, el("div", { class: "goverlay" }, ticks, mark)),
-      el("div", { class: "glegend" }, el("span", { class: "key plan", text: "Plan (" + C.usDate(s.plan.date) + ")" }), s.plan_only ? null : el("span", { class: "key new", text: "Newest (" + C.usDate(s.newest.date) + ")" }),
-        !s.plan_only && show.some(function (l) { return l.late; }) ? el("span", { class: "key late", text: "Late to start" }) : null,
-        el("span", { class: "key today", text: "Date of the numbers" }), !onSchedule && s.lines.length > show.length ? U.tabLink("All " + s.lines.length + " lines", "schedule") : null));
-  };
-  /** The lines worth a look now: under way, late to start, or next to start. */
-  T.linesNow = function (ctx) {
-    var s = ctx.data.schedule, asOf = ctx.data.meta.as_of;
-    var real = s.lines.filter(function (l) { return l.match !== "dropped" && (l.start || l.plan_start); });
-    var now = real.filter(function (l) { return l.state === "under_way" || l.late; });
-    var next = real.filter(function (l) { return l.state === "not_started" && !l.late; }).sort(function (a, b) { return (a.start || a.plan_start) < (b.start || b.plan_start) ? -1 : 1; });
-    var done = real.filter(function (l) { return l.state === "done"; }).sort(function (a, b) { return (a.finish || a.plan_finish) > (b.finish || b.plan_finish) ? -1 : 1; });
-    return s.plan_only ? real.filter(function (l) { return (l.plan_finish || "") >= asOf; }).concat(done) : now.concat(next).concat(done);
-  };
+  /** "$2,338 over" or "$2,338 under", in dollars as shown. */
+  function overBy(dollars) { return dollars === 0 ? "On budget" : U.usdPlain(Math.abs(dollars) * 100) + (dollars > 0 ? " over" : " under"); }
 
   // ---------------------------------------------------------------- overview
-  function meterRow(label, share, text, tip, over, howTerm) {
-    return el("div", { class: "mrow", title: tip || null }, el("div", { class: "mlabel" }, howTerm ? U.how(howTerm, label) : label), U.meter(share, over, share === null || share === undefined ? null : C.percent(share, 0)), el("div", { class: "mval", text: text }));
-  }
   /** What moved since the build before: each change names what changed and by how much. */
   function changedLine(ctx) {
-    var p = prev(ctx), h = ctx.data.headline;
-    if (!p) return el("p", { class: "changed", text: "This is the first build, so there is nothing to compare with yet." });
+    var D = ctx.data, p = D.previous && D.previous.headline ? D.previous : null, h = D.headline;
+    if (!p) return el("p", { class: "changed", id: "ov-changed", text: "This is the first build, so there is nothing to compare with yet." });
     var parts = [];
-    [["expected", "Expected cost at completion is"], ["paid", "Paid is"], ["contract_billed", "Billed on the contract is"], ["loan_balance", "The loan balance is"], ["priced_overruns", "Priced overruns are"]].forEach(function (k) {
+    [["expected", "EAC is"], ["paid", "Paid is"], ["contract_billed", "Billed on the contract is"], ["loan_balance", "The loan balance is"], ["priced_overruns", "Priced overruns are"]].forEach(function (k) {
       var was = p.headline[k[0]], now = h[k[0]];
       if (was === undefined || was === null || was === now) return;
       parts.push(k[1] + " " + (now > was ? "up " : "down ") + usd(Math.abs(now - was)) + ", to " + usd(now) + ".");
     });
     var had = p.headline.days_behind !== undefined && p.headline.days_behind !== null, has = h.days_behind !== undefined && h.days_behind !== null;
-    if (had && has && p.headline.days_behind !== h.days_behind)
-      parts.push("The schedule moved from " + p.headline.days_behind + " to " + h.days_behind + " working days behind.");
+    if (had && has && p.headline.days_behind !== h.days_behind) parts.push("The schedule moved from " + p.headline.days_behind + " to " + h.days_behind + " working days behind.");
     // the first schedule newer than the plan: the build before had no days to compare with, and that is news
-    if (!had && !ctx.data.schedule.plan_only) {
-      var now = T.scheduleLead(ctx).big;
-      parts.push("At the build before only the plan was loaded. The newest schedule now reads " + now.charAt(0).toLowerCase() + now.slice(1) + ".");
-    }
-    if (had && ctx.data.schedule.plan_only) parts.push("No schedule newer than the plan is loaded now.");
-    // with nothing to report, the line names what it compared: it does not look at anything else
-    var compared = "expected cost at completion, paid, billed on the contract, the loan balance" + (had && has ? ", priced overruns or the schedule's working days behind" : " or priced overruns");
+    if (!had && !D.schedule.plan_only) parts.push("At the build before only the plan was loaded. The newest schedule now reads " + lower(T.scheduleLead(ctx).big) + ".");
+    if (had && D.schedule.plan_only) parts.push("No schedule newer than the plan is loaded now.");
+    var compared = "EAC, paid, billed on the contract, the loan balance" + (had && has ? ", priced overruns or the schedule's working days behind" : " or priced overruns");
     return el("p", { class: "changed", id: "ov-changed" }, el("b", { text: "Since the build of " + C.usDate(p.as_of) + ": " }), parts.length ? parts.join(" ") : "no change in " + compared + ".");
   }
+
+  /** The four update steps. Folding leaves one line that opens them again, and the choice is kept in the browser. */
+  function strip(ctx) {
+    var steps = ctx.data.update_steps, folded = !!ctx.store().strip;
+    if (!steps || !steps.length) return null;
+    function set(v) { ctx.mutate(function (s) { s.strip = v; return s; }); ctx.render(); }
+    if (folded) return el("section", { class: "card proc folded", "data-card": "steps" }, el("b", { text: "To update the numbers" }), el("span", { class: "mut", text: steps.length + " steps" }), U.button("Show", function () { set(false); }, "link", "Show the steps"));
+    return el("section", { class: "card proc", "data-card": "steps" }, el("b", { class: "proc-h", text: "To update" }), steps.map(function (x, i) {
+      return [i ? el("span", { class: "ar", "aria-hidden": "true", text: "→" }) : null, el("div", { class: "st" }, el("span", { class: "n", text: String(i + 1) }), el("div", { class: "t" }, el("div", { class: "b", text: x.title }),
+        el("div", { class: "sm mut" }, el("span", { class: "words", text: x.copy ? "\u201c" + x.text + "\u201d" : x.text }), x.copy ? [" ", U.button("Copy", function () { T.copyText(ctx, x.text, "Copied: " + x.text); }, "link copystep", "Copy these words")] : null)))];
+    }), U.button("Hide", function () { set(true); }, "link", "Fold the steps to one line"));
+  }
+  T.steps = strip;
+
+  function savingsWords(S) {
+    var bits = [usd(S.confirmed) + " confirmed."];
+    if (S.twice) bits.push(upper("costs that look counted twice ") + usd(S.twice) + (S.finished ? ", " : "."));
+    if (S.finished) bits.push(U.days(S.finished_count, "line that looks", "lines that look") + " finished " + usd(S.finished) + ".");
+    return bits.join(" ").replace(/, (\d)/, ", $1") + " Against it: " + C.plural(S.unpriced, "cost", "costs") + " with no price yet.";
+  }
+  function keys(ctx) {
+    var D = ctx.data, h = D.headline, I = D.insight, s = D.schedule, t = T.costs(ctx).show, sl = T.scheduleLead(ctx), weeks = Math.floor((C.ageDays(s.newest.date, ctx.today()) || 0) / 7), n = I && I.interest, S = I && I.savings;
+    var parts = n ? U.together(n.charged, [n.confirmed, n.unconfirmed]) : null;
+    return U.band([
+      U.key({ id: "eac", big: true, label: "EAC, expected final cost", tag: U.tagFor("eac"), value: U.dollarsOf(t.e), title: U.exact(h.expected),
+        sub: [el("b", { class: t.vac < 0 ? "badt" : t.vac > 0 ? "goodt" : null, text: overBy(-t.vac) }), t.vac ? " the " : ", ", U.usdOf(t.b * 100, h.budget), " budget (BAC)"] }),
+      U.key({ id: "etc", label: "Left to spend, ETC", tag: U.tagFor("etc"), value: U.dollarsOf(t.etc), title: U.exact(h.left), sub: [U.usdOf(t.p * 100, h.paid), " paid, " + C.percent(h.paid / h.budget, 0) + " of budget"] }),
+      n ? U.key({ id: "interest", label: "Interest paid", tag: U.tagFor("interest_paid"), value: U.usdPlain(n.charged), title: U.exact(n.charged),
+        sub: (n.unconfirmed ? parts(n.confirmed) + " on the bank's report, " + parts(n.unconfirmed) + " looks like interest but is on no statement. " : "All of it is on the bank's report. ") + usd(n.forecast) + " forecast at " + C.percent(n.rate, 2) + (n.rate_est ? ", a placeholder rate" : "") }) : U.key({ id: "interest", label: "Interest paid", value: "\u2013", sub: "After the next refresh" }),
+      S ? U.key({ id: "savings", label: "Possible savings", tag: U.tagFor("savings"), value: U.usdPlain(S.possible), title: U.exact(S.possible), tone: S.possible ? "goodt" : "", sub: savingsWords(S) }) : U.key({ id: "savings", label: "Possible savings", value: "\u2013", sub: I ? "No savings file is loaded" : "After the next refresh" }),
+      U.key({ id: "finish", label: "Finish", tag: U.tagFor("finish"), value: C.usDate(s.newest.finish), tone: sl.neg ? "badt" : "", sub: (s.plan_only ? U.days(s.days_left, "working day", "working days") + " left, counted from " + T.md(D.meta.as_of) + ". " : sl.big + ". ") + (weeks >= 2 ? "Schedule is " + weeks + " weeks old" : "Schedule of " + C.usDate(s.newest.date)) }),
+      T.profitKey ? T.profitKey(ctx) : null]);
+  }
+
+  /** Spending against the plan, by month. Plan leaves out the allowance not assigned to a line. */
+  function spendingCard(ctx) {
+    var D = ctx.data, h = D.headline, I = D.insight, title = C.percent(h.paid / h.budget, 0) + " of the budget is paid";
+    if (!I) return U.box("spending", { title: title }, T.later());
+    var S = I.spending, from = D.schedule.plan.start.slice(0, 7), all = S.months, at = 0, MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    all.forEach(function (m, i) { if (m.m < from) at = i; });
+    /* the plan runs on for years after its last dollar: the chart stops a month after it */
+    var to = all.length - 1;
+    while (to > at && all[to - 1].plan === all[all.length - 1].plan && all[to - 1].paid === null) to--;
+    var show = all.slice(Math.max(0, at - 2), to + 1);
+    function end(m) { return new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10); }
+    var asOf = D.meta.as_of, plan = show.map(function (m) { return [day(end(m.m)), m.plan]; }), paid = show.filter(function (m) { return m.paid !== null; }).map(function (m) { return [day(end(m.m) > asOf ? asOf : end(m.m)), m.paid]; });
+    var stops = show.map(function (m) {
+      var rows = [{ name: "Plan", value: U.usdPlain(m.plan), color: "#aab3c0", kind: "line" }];
+      if (m.paid !== null) { rows.unshift({ name: "Paid", value: U.usdPlain(m.paid), color: X.colors.blue, kind: "line" }); if (end(m.m) <= asOf) rows.push({ name: "Paid less plan", value: U.usdPlain(m.paid - m.plan, { plus: true }), kind: "total" }); }
+      return { x: day(end(m.m) > asOf && m.paid !== null ? asOf : end(m.m)), title: C.monthName(m.m + "-01") + (m.paid !== null && end(m.m) > asOf ? ", through " + C.usDate(asOf) : ""), rows: rows };
+    });
+    var last = plan[plan.length - 1], lastDraw = D.last_draw, after = S.last_full && lastDraw && lastDraw.date > S.last_full;
+    return U.box("spending", { title: title, howMore: el("p", null, U.tabLink("Month by month, on Schedule", "schedule")) },
+      U.legend([["ln", "Paid", U.tagFor("paid")], ["ln plan", "Plan", U.tagFor("bac")]]),
+      X.trend({ height: ctx.small ? 200 : 258, title: "Paid against plan, running total by month", ticks: show.map(function (m, i) { return { x: day(end(m.m)), text: MON[+m.m.slice(5) - 1] + (i === 0 || m.m.slice(5) === "01" ? " " + m.m.slice(2, 4) : "") }; }), stops: stops,
+        series: [{ name: "Plan", color: "#aab3c0", points: plan, end: [U.usdPlain(last ? last[1] : 0), "plus allowance"] }, { name: "Paid", color: X.colors.blue, area: true, points: paid, below: true, end: [U.usdPlain(h.paid) + " paid"] }] }),
+      S.last_full ? el("p", { class: "sm mut", id: "spend-gap", text: "At the end of " + C.monthName(S.last_full).split(" ")[0] + " paid was " + (S.gap ? U.plain(usd(Math.abs(S.gap))) + (S.gap < 0 ? " under" : " over") + " plan." : "on plan.") + (after ? " " + lastDraw.label + " of " + C.usDate(lastDraw.date) + " came after that." : "") + (S.gap < 0 ? " Bills trail the work, so this is mostly timing, not savings." : S.gap > 0 ? " Bills trail the work, so timing does not explain this. Look at Budget for what runs over." : "") }) : null);
+  }
+  function groupsCard(ctx) {
+    var D = ctx.data, G = D.insight && D.insight.cost_groups, t = D.contract.totals, W = ctx.W;
+    var title = C.fill(W.contract_billed_title || upper(ctx.N.builder) + "'s contract is {pct} billed", { pct: C.percent(t.pct, 0) });
+    if (!G) return U.box("contract_groups", { title: title }, T.later());
+    var b = L.parts(G.map(function (g) { return g.billed; }), L.whole(t.billed)), r = L.parts(G.map(function (g) { return g.revised; }), L.whole(t.revised));
+    return U.box("contract_groups", { title: title, tag: U.tagFor("billed") }, G.map(function (g, i) {
+      return el("div", { class: "gbarrow", "data-group": g.key, tabindex: "0", "data-t": g.label + "\nBilled " + U.exact(g.billed) + " of " + U.exact(g.revised) + "\nEAC " + U.exact(g.forecast) },
+        el("div", { class: "gbartop" }, el("span", { text: g.label }), el("b", { text: g.revised ? C.percent(g.billed / g.revised, 0) : "" })), U.meter(g.revised ? g.billed / g.revised : 0, g.billed > g.revised),
+        el("div", { class: "sm mut" }, U.dollarsOf(b[i]) + " of " + U.dollarsOf(r[i]), g.over >= 100 ? [" · ", el("b", { class: "badt", text: U.usdPlain(g.over) + " over" })] : null));
+    }));
+  }
+
+  // ---------------------------------------------------------------- needs you, shared by Overview and Risks and actions
+  T.needs = function (ctx) { return L.needsYou(L.newsOf(ctx.data), ctx.checks, ctx.done(), ctx.today()); };
+  T.mark = function (ctx, item, on) {
+    var id = item.id, was = ctx.done()[id];
+    ctx.mutate(function (s) { var p = s.done[ctx.data.id] = s.done[ctx.data.id] || {}; if (on) p[id] = ctx.today(); else delete p[id]; return s; });
+    if (on) ctx.offerUndo("Marked done: " + item.text + ".", function () { ctx.mutate(function (s) { var p = s.done[ctx.data.id] || {}; if (was) p[id] = was; else delete p[id]; return s; }); });
+    ctx.render();
+  };
+  T.needRow = function (ctx, n, short) {
+    var label = { overdue: "Overdue", fix: "Fix", chase: "Chase", input: "Input needed" }[n.kind] || T.md(n.due), tone = n.kind === "input" ? "est" : n.kind === "dated" ? (n.state === "soon" ? "soon" : "") : "due";
+    var sub = n.kind === "overdue" ? "Due " + T.md(n.due) + ". No answer found. " + (n.detail || "") : n.kind === "fix" ? n.detail : n.detail || "";
+    var end = n.check ? (ctx.tabOf(n.check.tab) ? U.tabLink("Open " + ctx.tabLabel(n.check.tab), n.check.tab, "link end") : null)
+      : U.button("Mark done", function () { T.mark(ctx, n, true); }, "link end markdone", "Kept in this browser. Can be undone.");
+    var row = U.act(tone, label, n.text, sub ? el("span", { title: short ? sub : null, text: sub }) : null, end);
+    row.setAttribute("data-need", n.id); row.setAttribute("data-kind", n.kind);
+    if (!short && n.source) U.add(row.lastChild, el("div", { class: "src", text: n.source }));
+    return row;
+  };
+  T.md = function (iso) { return iso ? parseInt(iso.slice(5, 7), 10) + "/" + parseInt(iso.slice(8, 10), 10) : ""; };
+
   T.overview = function (ctx) {
-    var D = ctx.data, h = D.headline, s = D.schedule, L = D.loan, small = window.innerHeight < 860;
-    var needs = ctx.checks.filter(function (c) { return c.level !== "look"; }), maxNeeds = small ? 3 : 6;
-    var cont = L.contingency, moved = cont.original - cont.left;
-    var left = el("section", { class: "card ov-main" },
-      el("h2", { class: "lead-label", text: leadLabel(ctx, "overview") }),
-      el("div", { class: "hero big", id: "lead-overview", title: U.exact(h.expected), text: U.usdPlain(h.expected) }),
-      wasOf(ctx, "expected"),
-      el("p", { class: "ov-over" }, overPill(h.over), " ", el("b", { text: overWords(h.over, h.budget) }), " ", U.how("Expected cost at completion", "How it is worked out")),
-      el("div", { class: "meters" },
-        meterRow("Paid", h.pct_paid, usd(h.paid) + " of " + usd(h.expected), "Paid of expected cost at completion. Newest payment line " + C.usDate(D.meta.newest_payment) + ".", false, "Percent paid"),
-        meterRow("Billed on the contract", h.contract_pct, usd(h.contract_billed) + " of " + usd(h.contract_estimate), "Billed of the contract estimate with signed changes.", h.contract_billed > h.contract_estimate, "Billed"),
-        meterRow("Loan drawn", h.loan_pct, usd(h.loan_balance) + " of " + usd(h.loan_amount), "The loan balance, interest included, of the loan amount.", false, "Loan"),
-        meterRow("Contingency used", cont.original ? moved / cont.original : null, usd(moved) + " of " + usd(cont.original), "The bank's contingency line: what has been moved out of it.", false, "Bank contingency"),
-        meterRow("Time used, to " + C.usDate(D.meta.as_of), h.time_used, s.time_used_days + " of " + s.time_whole_days + " working days", "Working days from the plan's start through " + C.usDate(D.meta.as_of) + ", of the working days to the newest schedule's finish.", false, "Time used")),
-      changedLine(ctx),
-      el("div", { class: "needs" }, el("h3", { text: "Needs you" }),
-        needs.length ? el("ul", null, needs.slice(0, maxNeeds).map(function (c) {
-          return el("li", null, el("button", { type: "button", class: "link need", "data-tab": c.tab || "check", onclick: function () { ctx.go(c.tab && ctx.tabOf(c.tab) ? c.tab : "check"); } }, el("b", { text: c.title + "." }), " " + c.fix));
-        })) : U.note("Nothing is waiting on you."),
-        needs.length > maxNeeds ? U.tabLink("and " + (needs.length - maxNeeds) + " more on Things to check", "check") : null));
-
-    var sl = T.scheduleLead(ctx), ganttRows = small ? 4 : 10;
-    var schedule = el("section", U.clickable("card ov-sched click", function () { ctx.go("schedule"); }),
-      el("h3", { text: "Schedule against the plan" }),
-      el("div", { class: "hero mid" + (sl.neg ? " neg" : ""), id: "ov-schedule", text: sl.big }),
-      el("p", { class: "sub", text: sl.line + (sl.planOnly ? " Plan only: no newer schedule is loaded." : "") }),
-      T.gantt(ctx, T.linesNow(ctx), ganttRows));
-
-    return el("div", { class: "ov-grid" }, left, el("div", { class: "ov-right" }, schedule, T.saleCard ? T.saleCard(ctx, small) : null));
+    var needs = T.needs(ctx), max = 6;
+    var card = U.box("needs", { title: "Needs you", cls: "needs short", corner: needs.length > max ? U.tabLink("Next " + max + " of " + needs.length, "risks") : null }, needs.length ? needs.slice(0, max).map(function (n) { return T.needRow(ctx, n, true); }) : U.note("Nothing is waiting on you."));
+    return [strip(ctx), keys(ctx), el("div", { class: "row3" }, spendingCard(ctx), groupsCard(ctx), card), el("div", { class: "row21" }, T.phaseCard(ctx, true), T.saleCard ? T.saleCard(ctx) : null), changedLine(ctx)];
   };
 
   // ---------------------------------------------------------------- budget
   function rowMarks(r) {
     return [r.finished ? U.mini("finished", "good", finishedWords(r.finished_by)) : null, r.est ? U.estMark("Not confirmed. " + (r.note || ""), "not confirmed") : null,
-      (r.unconfirmed_checks || []).map(function (t) { return U.estMark(t + ", not confirmed. See Things to check.", "not confirmed"); }),
+      (r.unconfirmed_checks || []).map(function (t) { return U.estMark(t + ", not confirmed. See Risks and actions.", "not confirmed"); }),
       r.allowance ? U.mini("allowance") : null, r.deposit ? U.mini("deposit", "", "Only what the holder keeps is a cost. The rest comes back and sits apart, under the table.") : null];
   }
   function openBudgetRow(ctx, r) {
     var D = ctx.data, lines = D.contract.lines.filter(function (l) { return l.row === r.key; }), rW = U.together(r.expected, [r.paid, r.left]);
-    ctx.openDrill({ title: r.label, sub: "Budget " + usd(r.budget) + ", paid " + rW(r.paid) + ", left to pay " + rW(r.left) + ", expected at completion " + rW(r.expected), body: function () {
+    ctx.openDrill({ title: r.label, sub: "Budget " + usd(r.budget) + ", paid " + rW(r.paid) + ", left to pay " + rW(r.left) + ", expected at completion " + rW(r.expected) + (r.pct === null || r.pct === undefined ? "" : ", " + C.percent(r.pct, 0) + " of it paid"), body: function () {
       var aW = r.allowance ? U.together(r.budget, [r.allowance.net_overrun, r.expected]) : null;
       return [
         r.finished ? U.note(finishedWords(r.finished_by) + ". A finished row is expected to cost what was paid on it.") : U.note("Open. An open row counts at the larger of what is paid and its budget plus any priced overrun on it."),
+        r.saved ? U.note(U.plain(usd(r.saved)) + " of its budget was counted twice and confirmed, so it is out of what this row is expected to cost.") : null,
         r.note ? U.note(r.note) : null,
         r.allowance ? U.note("The allowance is its budget less the net overrun on the hard cost it covers: " + aW(r.allowance.net_overrun) + " of overrun against " + aW(r.budget) + ", so " + aW(r.expected) + " of it is still expected to be spent.") : null,
         (r.deposit || []).map(function (d) {
           var dW = U.together(d.amount, [d.kept_expected, d.comes_back]);
           return U.note(dW(d.amount) + " paid to " + d.holder + " on " + C.usDate(d.paid_on) + ". Kept so far " + usd(d.kept_so_far) + "; expected to be kept " + dW(d.kept_expected) + (d.growing ? ", still growing because no release date is on file" : d.release_date ? ", counted through " + C.usDate(d.release_date) : "") + ". " + dW(d.comes_back) + " comes back. Terms: " + d.terms_source + ".");
         }),
-        lines.length ? [el("h4", { text: "Contract lines under this row" }), U.table("tight", [th("Line"), th("Estimate", true), th("Paid", true), th("Left to pay", true), th("Expected", true), th("Over", true, null, "signed")],
+        lines.length ? [el("h4", { text: "Contract lines under this row" }), U.table("tight", [th("Line"), th("Contract amount", true), th("Paid", true), th("Left to pay", true), th("Expected", true), th("Over", true, null, "signed")],
           lines.map(function (l) { return el("tr", null, el("td", null, el("span", { class: "code", text: l.code + " " }), l.line, l.finished ? finishedMark(l.finished_by) : null), num(l.revised), num(l.paid), num(l.left_to_pay), num(l.forecast), U.overTd(l.over)); }), "drill-lines")] : null,
         el("h4", { text: "Payments counted to this row" }), payTable(r.detail, "drill-pay")];
     } });
   }
-  T.budget = function (ctx) {
-    var D = ctx.data, B = D.budget, h = D.headline, open = ctx.state.open;
-    var head = [th("Budget row"), th("Budget", true), th("Paid", true), th("Left to pay", true), th("Expected at completion", true), th("Over or under", true, "Expected at completion less the budget.", "signed"), th("Paid of expected", true), th("Finished, who said so and when")];
-    var rows = [], all = !!open["budget-all"];
-    B.groups.forEach(function (g) {
-      var isOpen = all || open["bg-" + g.key] !== false;
-      if (!all) rows.push(U.row("group click", function () { open["bg-" + g.key] = !isOpen; ctx.render(); },
-        el("td", { title: g.explain }, U.caret(isOpen), g.label, el("span", { class: "sub-count", text: " " + g.rows.length })), num(g.budget), num(g.paid), num(g.left), num(g.expected), U.overTd(g.over), U.pctTd(g.pct), td("")));
-      if (isOpen) g.rows.forEach(function (r) {
-        rows.push(U.row("child click" + (r.over >= 100 ? " isover" : ""), function () { openBudgetRow(ctx, r); },
-          el("td", { "data-row": r.key }, r.label, rowMarks(r), U.more()), num(r.budget), num(r.paid), num(r.left), num(r.expected), U.overTd(r.over), U.pctTd(r.pct),
-          td(r.finished_by ? r.finished_by.who + ", " + C.usDate(r.finished_by.date) : "", "quiet", r.finished_by ? r.finished_by.source : null)));
-      });
-    });
-    rows.push(el("tr", { class: "total" }, td("Total"), num(B.budget), num(B.paid), num(B.left), num(B.expected), U.overTd(B.over), U.pctTd(B.pct), td("")));
-    var overRows = [], three = U.together(h.expected, [h.paid, h.left]);
-    B.groups.forEach(function (g) { g.rows.forEach(function (r) { if (r.over >= 100) overRows.push(r); }); });
-    var deposits = B.deposits || [];
-    return [
-      U.lead({ label: leadLabel(ctx, "budget"), big: usd(h.left), was: wasOf(ctx, "left"),
-        chips: [overPill(h.over), el("span", { class: "chip", text: overWords(h.over, h.budget) })],
-        explain: "Left to pay is expected cost at completion (" + U.plain(three(h.expected)) + ") less what is paid (" + U.plain(three(h.paid)) + ")" + (three.cents ? ", " + three(h.left) : "") + ". " + (ctx.W.budget_explain || ""),
-        side: [U.how("Left to pay"), overRows.length ? U.tabLink(C.plural(overRows.length, "row is", "rows are") + " over budget: see Overruns and risks", "overruns") : null] }),
-      U.card(null, "Pick a group to open it, and a row to see its payments. In Every row, a click on a column name sorts all the rows together.",
-        el("div", { class: "cardbar" }, U.toggle([["g", "Groups"], ["a", "Every row"]], all ? "a" : "g", function (v) { open["budget-all"] = v === "a"; ctx.state.sort.budget = null; ctx.render(); }, "Groups or every row")),
-        U.table("budget", head, rows, "budget", all, { cents: C.roundingBreaks(B, function (n) { return n.groups || n.rows; }, ["budget", "paid", "left", "expected", "over"], [["budget", "over", "expected"], ["paid", "left", "expected"]]) })),
-      deposits.length ? U.card("Deposits that come back", "Money out that comes back. It is in no cost total: only what the holder keeps is a cost, and that part is in its row above.",
-        U.table("tight", [th("Held by"), th("Paid", true), th("Paid on", false, null, "date"), th("Kept so far", true), th("Expected to be kept", true), th("Comes back", true), th("Release date", false, null, "date"), th("Terms")],
-          deposits.map(function (d) {
-            return el("tr", { "data-deposit": d.row }, td(d.holder), num(d.amount), U.dateTd(d.paid_on), num(d.kept_so_far), num(d.kept_expected), num(d.comes_back),
-              d.release_date ? U.dateTd(d.release_date) : td("none on file, still growing", "missing"), td(d.terms_source, "quiet"));
-          }).concat([el("tr", { class: "total" }, td("Out now, to come back"), num(B.deposits_out), td(""), td(""), td(""), num(B.deposits_back), td(""), td(""))]), "deposits")) : null
-    ];
-  };
-
-  // ---------------------------------------------------------------- contract
   function openLine(ctx, l, inside) {
     var D = ctx.data;
-    ctx.openDrill({ title: l.code + " " + l.line, sub: "Estimate " + usd(l.revised) + ", billed " + usd(l.billed) + ", expected at completion " + usd(l.forecast), body: function () {
+    ctx.openDrill({ title: l.code + " " + l.line, sub: "Contract amount " + usd(l.revised) + ", billed " + usd(l.billed) + ", expected at completion " + usd(l.forecast), body: function () {
       return [
-        l.finished ? U.note(finishedWords(l.finished_by) + ".") : U.note("Open. An open line counts at the larger of what is billed and its estimate plus any priced overrun on it."),
+        l.finished ? U.note(finishedWords(l.finished_by) + ".") : U.note("Open. An open line counts at the larger of what is billed and its contract amount plus any priced overrun on it."),
         l.note ? U.note(l.note) : null,
-        U.facts([["Original estimate", usd(l.control)], l.signed ? ["Signed changes", usd(l.signed, { plus: true })] : null, l.priced ? ["Priced, not signed", usd(l.priced, { plus: true })] : null,
-          ["Billed", usd(l.billed)], ["Paid", usd(l.paid)], l.waiting ? ["Billed, waiting to be paid", usd(l.waiting)] : null, ["Left to pay", usd(l.left_to_pay)], ["Over its estimate", usd(l.over)]]),
+        l.pre ? U.note(usd(l.pre) + " of this line was billed before the loan closed, so it sits under Before construction. The rest sits under its own row.") : null,
+        U.facts([["Original contract amount", usd(l.control)], l.signed ? ["Signed changes", usd(l.signed, { plus: true })] : null, l.priced ? ["Priced, not signed", usd(l.priced, { plus: true })] : null,
+          ["Billed", usd(l.billed)], ["Paid", usd(l.paid)], l.waiting ? ["Billed, waiting to be paid", usd(l.waiting)] : null, ["Left to pay", usd(l.left_to_pay)], ["Over its contract amount", usd(l.over)]]),
         el("h4", { text: "Billed by draw" }),
         U.table("tight", [th("Draw"), th("Date", false, null, "date"), th("Billed", true)], D.draws.map(function (d, i) { return l.draws[i] ? el("tr", null, td(d.label), U.dateTd(d.date), num(l.draws[i])) : null; }), "drill-draws")];
     } }, inside);
   }
-  T.contract = function (ctx) {
-    var D = ctx.data, K = D.contract, t = K.totals, open = ctx.state.open, kW = U.together(t.forecast, [t.control, t.signed, t.priced]);
-    var head = [th("Line"), th("Estimate", true, "The contract estimate with signed changes."), th("Billed", true), th("Left on the estimate", true, "Estimate less billed. This is not left to pay: it leaves out priced overruns."), th("Billed of estimate", true),
-      th("Expected at completion", true), th("Over", true, "Expected at completion less the estimate.", "signed")];
-    var rows = [], all = !!open["contract-all"];
+
+  var COLS = [["b", "BAC (budget)", "Budget at completion."], ["p", "Paid", "Paid to date."], ["etc", "ETC (left)", "Estimate to complete: EAC less paid."], ["e", "EAC (expected)", "Estimate at completion: what it should cost when finished."], ["vac", "VAC", "Variance at completion: BAC less EAC. A minus is over."]];
+  /** The nested table. Sorting works inside each group, and every total stays with its rows. */
+  function treeTable(ctx, root) {
+    var st = ctx.state, open = st.open, sort = st.sort.tree, rows = [];
+    /* until he opens or closes one, the groups that hold contract rows and the trade lines inside them stand open */
+    function isOpen(n) { var set = open["t:" + n.key]; return set !== undefined ? set : n.kind === "group" ? n.kids.some(function (k) { return k.row && k.row.how === "contract"; }) : n.kind === "row" && !!n.kids && n.kids.some(function (k) { return k.kind === "division"; }); }
+    function shareOf(n) { return n.b ? n.p / n.b : null; }
+    function order(kids) {
+      if (!sort) return kids;
+      return kids.slice().sort(function (a, b) { var x = sort.col === "share" ? shareOf(a) || 0 : a.show[sort.col], y = sort.col === "share" ? shareOf(b) || 0 : b.show[sort.col]; return sort.mode === "big" ? y - x : x - y; });
+    }
+    function money(n, k) {
+      var real = k === "etc" ? n.e - n.p : k === "vac" ? n.b - n.e : n[k], v = n.show[k];
+      var c = el("td", { class: "num" + (k === "vac" && v < 0 ? " over" : k === "vac" && v > 0 ? " under" : "") + (k === "e" ? " b" : ""), title: U.exact(real), "data-c": k, "data-v": real, text: k === "vac" && v === 0 ? "0" : U.dollarsOf(v) });
+      return c;
+    }
+    function line(n, depth) {
+      var kids = n.kids && n.kids.length, r = n.row, l = n.line, share = shareOf(n);
+      var act = kids ? function () { open["t:" + n.key] = !isOpen(n); ctx.render(); } : r ? function () { openBudgetRow(ctx, r); } : l ? function () { openLine(ctx, l); } : null;
+      var tr = U.row("lv" + depth + " click" + (n.kind === "group" ? " group" : "") + (n.show.vac <= -1 && n.kind !== "group" ? " isover" : ""), act,
+        el("td", { class: "nm", title: n.explain || (n.part && l ? "Part of a line billed partly before the loan closed. The whole line: contract amount " + U.exact(l.control) + ", paid " + U.exact(l.paid) + "." : null) },
+          kids ? U.caret(isOpen(n)) : el("span", { class: "caret" }), n.label, n.contract ? el("span", { class: "tag in", text: ctx.W.in_contract || "In " + ctx.N.builder + "'s contract" }) : null, n.part ? U.mini("part of the line") : null,
+          l && l.finished ? finishedMark(l.finished_by) : null, r ? rowMarks(r) : null,
+          r && kids ? el("button", { type: "button", class: "link payments", title: "Payments and notes for this row", onclick: function (e) { e.stopPropagation(); openBudgetRow(ctx, r); } }, "payments") : null, !kids ? U.more() : null),
+        COLS.map(function (c) { return money(n, c[0]); }),
+        el("td", { class: "metercell" }, share === null ? null : el("div", { class: "sharecell" }, U.meter(share, share > 1), el("span", { text: C.percent(share, 0) }))));
+      tr.setAttribute("data-node", n.key);
+      if (kids) tr.setAttribute("aria-expanded", isOpen(n) ? "true" : "false");
+      rows.push(tr);
+      if (kids && isOpen(n)) order(n.kids).forEach(function (k) { line(k, depth + 1); });
+    }
+    order(root.kids).forEach(function (g) { line(g, 0); });
+    rows.push(el("tr", { class: "total", "data-node": "all" }, td("Whole project"), COLS.map(function (c) { return money(root, c[0]); }), el("td", { class: "metercell" }, el("div", { class: "sharecell" }, U.meter(root.p / root.b), el("span", { text: C.percent(root.p / root.b, 0) })))));
+    function head(key, text, tip) {
+      var mode = sort && sort.col === key ? sort.mode : null, next = mode === "big" ? "small" : mode === "small" ? null : "big";
+      function click() { st.sort.tree = next ? { col: key, mode: next } : null; ctx.render(); }
+      return el("th", { class: "num sortable", tabindex: "0", role: "button", title: tip + " Click to sort inside each group.", "aria-sort": mode === "big" ? "descending" : mode ? "ascending" : "none", onclick: click, onkeydown: function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); click(); } } }, text, el("span", { class: "arrow" + (mode ? " on" : ""), "aria-hidden": "true", text: "\u00a0" + (mode === "big" ? "▼" : mode ? "▲" : "↕") }));
+    }
+    return el("table", { class: "tree", id: "budget-tree" }, el("thead", null, el("tr", null, th("Cost"), COLS.map(function (c) { return head(c[0], c[1], c[2]); }), head("share", "Paid of budget", "Paid as a share of the budget."))), el("tbody", null, rows));
+  }
+  function everyKey(n, out) { (n.kids || []).forEach(function (k) { if (k.kids && k.kids.length) { out.push("t:" + k.key); everyKey(k, out); } }); return out; }
+
+  /** The contract by itself, as the builder's worksheet has it: contract amounts, billed, left to bill, changes. */
+  function contractTable(ctx) {
+    var K = ctx.data.contract, t = K.totals, open = ctx.state.open, all = !!open["contract-all"], rows = [], kW = U.together(t.forecast, [t.control, t.signed, t.priced]);
+    var head = [th("Line"), th("Contract amount", true, "With signed changes."), th("Billed", true), th("Left to bill", true, "Contract amount less billed. This is not left to pay: it leaves out priced overruns."), th("Billed of contract", true), th("Expected at completion", true), th("Over", true, "Expected at completion less the contract amount.", "signed")];
     K.divisions.forEach(function (d) {
       var isOpen = all || !!open["cd-" + d.code];
-      if (!all) rows.push(U.row("group click", function () { open["cd-" + d.code] = !isOpen; ctx.render(); },
-        el("td", null, U.caret(isOpen), d.code + " " + d.name, el("span", { class: "sub-count", text: " " + d.count })), num(d.revised), num(d.billed), num(d.left), U.pctTd(d.pct), num(d.forecast), U.overTd(d.over)));
+      if (!all) rows.push(U.row("group click", function () { open["cd-" + d.code] = !isOpen; ctx.render(); }, el("td", null, U.caret(isOpen), d.code + " " + d.name, el("span", { class: "sub-count", text: " " + d.count })), num(d.revised), num(d.billed), num(d.left), U.pctTd(d.pct), num(d.forecast), U.overTd(d.over)));
       if (isOpen) K.lines.filter(function (l) { return l.div === d.code; }).forEach(function (l) {
-        rows.push(U.row("child click" + (l.over >= 100 ? " isover" : ""), function () { openLine(ctx, l); },
-          el("td", null, el("span", { class: "code", text: l.code + " " }), l.line, l.finished ? finishedMark(l.finished_by) : null, l.billed > l.revised ? U.mini("billed past its estimate", "bad") : null, U.more()),
+        rows.push(U.row("child click" + (l.over >= 100 ? " isover" : ""), function () { openLine(ctx, l); }, el("td", null, el("span", { class: "code", text: l.code + " " }), l.line, l.finished ? finishedMark(l.finished_by) : null, l.billed > l.revised ? U.mini("billed past its contract amount", "bad") : null, U.more()),
           num(l.revised), num(l.billed), num(l.left), U.pctTd(l.pct), num(l.forecast), U.overTd(l.over)));
       });
     });
     rows.push(el("tr", { class: "total" }, td("Total"), num(t.revised), num(t.billed), num(t.left), U.pctTd(t.pct), num(t.forecast), U.overTd(t.over)));
+    return [U.facts([["Original contract", kW(t.control)], ["Signed changes", kW(t.signed, { plus: true })], ["Priced, not signed", kW(t.priced, { plus: true })], ["Expected at completion", kW(t.forecast)]], "row"),
+      el("div", { class: "cardbar" }, U.toggle([["d", "By division"], ["a", "Every line"]], all ? "a" : "d", function (v) { open["contract-all"] = v === "a"; ctx.state.sort.contract = null; ctx.render(); }, "By division or every line")),
+      U.table("contract", head, rows, "contract", all, { ids: [[2, 3, 1], [1, 6, 5]] })];
+  }
+
+  T.budget = function (ctx) {
+    var D = ctx.data, h = D.headline, root = T.costs(ctx), t = root.show, open = ctx.state.open, deposits = D.budget.deposits || [];
+    var keysOf = everyKey(root, []), anyOpen = keysOf.some(function (k) { return open[k]; });
     return [
-      U.lead({ label: leadLabel(ctx, "contract"), big: usd(t.billed), was: wasOf(ctx, "contract_billed"),
-        chips: [el("span", { class: "chip", text: "of " + usd(t.revised) + " (" + C.percent(t.pct, 1) + ")" })],
-        explain: (ctx.W.contract_explain || "") + " Through " + D.last_draw.label + " of " + C.usDate(D.last_draw.date) + ".",
-        side: [U.how("The contract"), U.facts([["Original estimate", kW(t.control)], ["Signed changes", kW(t.signed, { plus: true })], ["Priced, not signed", kW(t.priced, { plus: true })], ["Expected at completion", kW(t.forecast)]], "row")] }),
-      U.card(null, "Click a division to see its lines, and a line to see what each draw billed on it. In Every line, a click on a column name sorts all the lines together.",
-        el("div", { class: "cardbar" }, U.toggle([["d", "By division"], ["a", "Every line"]], all ? "a" : "d", function (v) { open["contract-all"] = v === "a"; ctx.state.sort.contract = null; ctx.render(); }, "By division or every line")),
-        U.table("contract", head, rows, "contract", all, { cents: C.roundingBreaks({ revised: t.revised, billed: t.billed, left: t.left, forecast: t.forecast, over: t.over, top: true },
-          function (n) { return n.top ? K.divisions : n.count !== undefined ? K.lines.filter(function (l) { return l.div === n.code; }) : null; }, ["revised", "billed", "left", "forecast", "over"], [["billed", "left", "revised"], ["revised", "over", "forecast"]]) }))
+      U.band([
+        U.key({ id: "vac", big: true, label: "VAC, budget less EAC", tag: U.tagFor("vac"), value: U.dollarsOf(t.vac), title: U.exact(h.budget - h.expected), tone: t.vac < 0 ? "badt" : t.vac > 0 ? "goodt" : "", sub: overBy(-t.vac) + (t.vac ? " budget" : "") }),
+        U.key({ id: "bac", label: "BAC, budget", tag: U.tagFor("bac"), value: U.dollarsOf(t.b), title: U.exact(h.budget), sub: "Budget at completion" }),
+        U.key({ id: "paid", label: "Paid", tag: U.tagFor("paid"), value: U.dollarsOf(t.p), title: U.exact(h.paid), sub: C.percent(h.paid / h.budget, 0) + " of BAC, " + C.percent(h.pct_paid, 0) + " of EAC" }),
+        U.key({ id: "etc", label: "ETC, left to spend", tag: U.tagFor("etc"), value: U.dollarsOf(t.etc), title: U.exact(h.left), sub: "EAC less paid" }),
+        U.key({ id: "eac", label: "EAC, expected final cost", tag: U.tagFor("eac"), value: U.dollarsOf(t.e), title: U.exact(h.expected), sub: "Paid plus what is left" })], "five"),
+      U.box("budget", { title: "The whole budget, with " + (ctx.W.contract_name || ctx.N.builder + "'s contract") + " inside it", tag: U.tagFor("eac"), corner: [el("span", { class: "sm mut", text: "The tagged rows are the " + U.plain(usd(D.contract.totals.revised)) + " contract" }), " ",
+        U.button(anyOpen ? "Close all" : "Open all", function () { keysOf.forEach(function (k) { open[k] = !anyOpen; }); ctx.render(); }, "btn small", null)] }, treeTable(ctx, root)),
+      U.box("contract", { title: "The contract by itself", tag: U.tagFor("contract") }, U.fold("contract-table", "Contract amounts, billed and left to bill, by division", function () { return contractTable(ctx); })),
+      deposits.length ? U.box("deposits", { title: "Deposits that come back", tag: U.tagFor("deposits") },
+        U.table("tight", [th("Held by"), th("Paid", true), th("Paid on", false, null, "date"), th("Kept so far", true), th("Expected to be kept", true), th("Comes back", true), th("Release date", false, null, "date"), th("Terms")],
+          deposits.map(function (d) {
+            return el("tr", { "data-deposit": d.row }, td(d.holder), num(d.amount), U.dateTd(d.paid_on), num(d.kept_so_far), num(d.kept_expected), num(d.comes_back),
+              d.release_date ? U.dateTd(d.release_date) : td("none on file, still growing", "missing"), td(d.terms_source, "quiet"));
+          }).concat([el("tr", { class: "total" }, td("Out now, to come back"), num(D.budget.deposits_out), td(""), td(""), td(""), num(D.budget.deposits_back), td(""), td(""))]), "deposits")) : null
     ];
   };
 
-  // ---------------------------------------------------------------- draws
+  // ---------------------------------------------------------------- draws and loan
   function openDraw(ctx, d) {
     var total = d.lines_total || 1;
     ctx.openDrill({ title: d.label, sub: (d.date ? C.usDate(d.date) + ". " : "") + "Billed " + usd(d.total) + ". " + (d.note || ""), body: function () {
@@ -258,124 +268,87 @@
             var full = ctx.data.contract.lines.filter(function (x) { return x.code === l.code; })[0];
             var cells = [el("td", null, el("span", { class: "code", text: l.code + " " }), l.line, full ? U.more() : null), num(l.v), U.pctTd(l.v / total, 1)];
             return full ? U.row("click", function () { openLine(ctx, full, true); }, cells) : el("tr", null, cells);
-          })
-            .concat([el("tr", { class: "total" }, td("Total"), num(d.lines_total), U.pctTd(1, 1))]), "drill-dl"),
+          }).concat([el("tr", { class: "total" }, td("Total"), num(d.lines_total), U.pctTd(1, 1))]), "drill-dl"),
         el("h4", { text: "Payments for this draw" }), payTable(d.payments, "drill-dp")];
     } });
   }
-  T.draws = function (ctx) {
-    var D = ctx.data, last = D.draws[D.draws.length - 1], bank = {};
+  function drawsCard(ctx) {
+    var D = ctx.data, bank = {}, t = D.contract.totals, says = { waiting: "waiting to be paid", "part paid": "paid in part" };
     D.loan.bank_draws.forEach(function (b) { bank[b.name] = b; });
-    var statusWords = { paid: "Paid", waiting: "Billed, waiting to be paid", "part paid": "Paid in part" };
-    var head = [th("Draw"), th("Date", false, null, "date"), th("Asked", true, "What the draw billed, from the worksheet."), th("Bank draw that funded it"), th("Bank draw amount", true, "The whole bank draw, which can cover more than this draw."), th("Paid", true), th("Status"),
-      th("Billed to date", true), th("Of the contract", true), th("Bank's inspection", true, "The bank inspector's percent complete for this draw, when the bank's report gives one.")];
-    var rows = D.draws.map(function (d) {
-      var b = bank[d.bank_draw];
-      return U.row("click", function () { openDraw(ctx, d); }, el("td", null, d.label, U.more()), U.dateTd(d.date), num(d.total), td(d.bank_draw || (d.n === 0 ? "none: paid before the loan" : "")), b ? num(b.v) : td("", "quiet"), num(d.paid),
-        el("td", null, d.status === "paid" ? U.mini("paid", "good") : U.mini(statusWords[d.status] || d.status, "warn")), num(d.running), U.pctTd(d.pct, 1),
-        d.inspection_pct === null || d.inspection_pct === undefined ? td(d.n === 0 ? "" : U.MISSING, "num missing", "The bank's report gives no inspection percent for this draw.") : el("td", { class: "num", "data-v": d.inspection_pct, text: d.inspection_pct + "%" }));
+    var billed = L.parts(D.draws.map(function (d) { return d.total; }), L.whole(D.draws.reduce(function (a, d) { return a + d.total; }, 0))), run = 0;
+    var rows = D.draws.map(function (d, i) {
+      var b = bank[d.bank_draw], a = num(d.total), r = num(d.running);
+      run += billed[i]; a.showWhole(billed[i]); r.showWhole(run);
+      return U.row("click", function () { openDraw(ctx, d); }, el("td", null, d.label, d.status === "paid" ? U.mini("paid", "good") : U.mini(says[d.status] || d.status, "warn"), U.more()), U.dateTd(d.date), a, r, U.pctTd(d.pct, 1),
+        d.inspection_pct === null || d.inspection_pct === undefined ? td(d.n === 0 ? "" : U.MISSING, "num missing", "The bank's report gives no inspection percent for this draw.") : el("td", { class: "num", "data-v": d.inspection_pct, text: d.inspection_pct + "%" }),
+        td(d.bank_draw || (d.n === 0 ? "none: paid before the loan" : ""), "quiet"), b ? num(b.v) : td("", "quiet"), num(d.paid));
     });
-    var p = prev(ctx), sameDraw = p && p.headline.last_draw_label === D.headline.last_draw_label;
-    return [
-      U.lead({ label: leadLabel(ctx, "draws"), big: usd(last.total),
-        was: !p ? U.was(1, null) : sameDraw ? el("p", { class: "was", text: "Still " + last.label + ", as at the build before on " + C.usDate(p.as_of) + "." })
-          : el("p", { class: "was", text: "At the build before, on " + C.usDate(p.as_of) + ", the latest was " + (p.headline.last_draw_label || "an earlier draw") + " at " + U.plain(usd(p.headline.last_draw_total)) + "." }),
-        chips: [el("span", { class: "chip", text: last.label + (last.date ? ", " + C.usDate(last.date) : "") }), last.status === "paid" ? U.pill("good", "Paid") : U.pill("warn", statusWords[last.status] || last.status)],
-        explain: ctx.W.draws_explain || "", side: U.how("Draw") }),
-      U.card(null, "Click a draw to see its lines and the payments for it.", U.table("draws", head, rows, "draws")),
-      U.card("Billed in each draw", null, X.chart({ kind: "columns", labels: D.draws.map(function (d) { return d.label; }), fmt: U.usdPlain, title: "Billed in each draw", height: window.innerHeight < 860 ? 150 : 210,
-        series: [{ name: "Billed", color: X.colors.blue, values: D.draws.map(function (d) { return d.total; }) }], upto: D.draws.length }))
-    ];
+    return U.box("draws", { title: upper(ctx.N.builder) + " has billed " + U.usdPlain(t.billed) + ", " + C.percent(t.pct, 0) + " of the contract", tag: U.tagFor("billed"), corner: el("span", { class: "sm mut", text: "Click a bill for its lines and payments" }) },
+      U.table("draws", [th("Bill"), th("Date", false, null, "date"), th("Billed", true, "What the draw billed, from the worksheet."), th("Running total", true), th("Of contract", true), th("Bank inspection", true, "The bank inspector's percent complete, made for this draw."),
+        th("Bank draw"), th("Bank draw amount", true, "The whole bank draw, which can cover more than this bill."), th("Paid", true)], rows, "draws", false, { asIs: true }));
+  }
+  /** A possible saving that sits on a short bank line, in the same words on both cards. where: the tab the other card is on */
+  T.savingLines = function (ctx, where) {
+    var D = ctx.data, sv = D.insight && D.insight.savings;
+    return ((sv && sv.bank_short) || []).map(function (b) {
+      var line = D.loan.short_lines.filter(function (x) { return x.code === b.code; })[0];
+      return !line ? null : el("p", { class: "sm mut", "data-saving-line": b.code, text: "Bank line " + b.code + ", " + line.item + ", is short by " + U.plain(usd(b.short)) + ", and " + U.plain(usd(b.saving)) + " of what is left on it is a possible saving (see " + where + "). If that is confirmed, " + (b.saving >= b.short ? "this line is not short." : "it is short by less.") });
+    });
   };
-
-  // ---------------------------------------------------------------- loan
-  T.loan = function (ctx) {
-    var D = ctx.data, L = D.loan, h = D.headline, S = L.slack, after = S.after_priced, open = ctx.state.open, P = D.proforma;
-    var base = ((P.cases[String(P.opens_on)] || {}).base || {})[P.lead] || null;
-    var shortTotal = L.short_lines.reduce(function (a, x) { return a + x.short; }, 0);
-    var head = [th("Bank line"), th("Bank budget", true), th("Funded", true), th("Left on the bank's line", true), th("Left to pay on it", true, "Left to pay on the contract lines and budget rows that draw on this bank line: expected cost at completion less paid."),
-      th("Cover", true, "Left on the bank's line less left to pay on it. A minus means the line is short.", "signed"), th("Funded of budget", true)];
-    var showAll = !!open["loan-all"], lines = L.lines.filter(function (x) { return showAll || x.to_pay !== null; });
-    var rows = lines.map(function (x) {
+  function shortCard(ctx) {
+    var D = ctx.data, S = D.loan.short_lines.slice().sort(function (a, b) { return b.short - a.short; }), total = S.reduce(function (a, x) { return a + x.short; }, 0);
+    if (!S.length) return U.box("short_lines", { title: "Every bank line covers what is left to pay on it" }, U.note("Nothing is short."));
+    return U.box("short_lines", { title: C.plural(S.length, "bank line is", "bank lines are") + " short, " + S[0].item + " the most", tag: U.tagFor("short_lines") },
+      U.table("tight", [th("Bank line"), th("Left with the bank", true), th("Left to pay", true), th("Short", true)], S.map(function (x) {
+        return el("tr", { "data-short": x.code }, el("td", null, el("span", { class: "code", text: x.code + " " }), x.item), num(x.left), num(x.to_pay), num(x.short, { cls: "over" }));
+      }).concat([el("tr", { class: "total" }, td("Short in all"), td(""), td(""), num(total))]), "short", false, { ids: [[1, 3, 2]] }), T.savingLines(ctx, "Risks and actions"),
+      U.note("The bank can move contingency to a short line."));
+  }
+  function walkCard(ctx) {
+    var D = ctx.data, S = D.loan.slack, walk = S.walk, after = S.after_priced, start = walk[0], ends = walk.filter(function (w) { return w.kind === "end"; })[0], mid = walk.filter(function (w) { return w.kind !== "end"; });
+    /* the last line is the total of all the rest, so the rest take the dollars that add up to it */
+    var list = mid.concat([{ label: "Priced overruns that land on the loan", v: after.pressure }]), shown = L.parts(list.map(function (w) { return w.v; }), L.whole(after.v)), k = mid.length;
+    var sub = shown.slice(0, k).reduce(function (a, b) { return a + b; }, 0);
+    function tr(w, d, cls) { var c = num(w.v, {}); c.showWhole(d); return el("tr", { class: cls || null, title: w.note || null }, el("td", null, w.label, w.est ? U.estMark("Not confirmed.", "not confirmed") : null), c); }
+    return U.box("walk", { title: "From left to draw down to what is free", tag: U.tagFor("slack_after") }, U.table("tight walk", [th("Step"), th("Amount", true)],
+      mid.map(function (w, i) { return tr(w, shown[i], w === start ? "b" : ""); }).concat([ends ? tr(ends, sub, "b") : null, tr(list[k], shown[k]), tr({ label: after.v < 0 ? "Loan shortfall after priced overruns" : "Left after priced overruns", v: after.v }, L.whole(after.v), "total")]), null, false, { asIs: true }));
+  }
+  function registerCard(ctx) {
+    var L2 = ctx.data.loan, reg = L2.register, sum = reg.reduce(function (a, r) { return a + r.v; }, 0), names = { draw: "Draw", interest: "Interest" };
+    return U.box("register", { title: "Everything the loan has paid", tag: U.tagFor("register") }, U.table("tight", [th("Date", false, null, "date"), th("What"), th("Amount", true), th("Note")], reg.map(function (r) {
+      return el("tr", null, U.dateTd(r.d), el("td", null, names[r.kind] || "Looks like interest", names[r.kind] ? null : el("span", { class: "tag soon", text: "Not on a statement yet" })), num(r.v), td(r.n, "quiet"));
+    }).concat([el("tr", { class: "total" }, td(sum === L2.balance ? "Loan balance" : "In all"), td(""), num(sum), td(""))]), "register"));
+  }
+  function bankLines(ctx) {
+    var D = ctx.data, Ln = D.loan, open = ctx.state.open, showAll = !!open["loan-all"], offLine = [];
+    var rows = Ln.lines.filter(function (x) { return showAll || x.to_pay !== null; }).map(function (x) {
       return el("tr", { class: x.cover !== null && x.cover < 0 ? "isover" : null }, el("td", null, el("span", { class: "code", text: x.code + " " }), x.item), num(x.budget_after), num(x.funded_after), num(x.left),
         x.to_pay === null ? td("", "quiet") : num(x.to_pay), x.cover === null ? td("", "quiet") : num(x.cover, { plus: true, cls: x.cover < 0 ? "over" : "" }), U.pctTd(x.pct));
     });
-    var offLine = [];
     D.budget.groups.forEach(function (g) { g.rows.forEach(function (r) { if (r.bank_why && r.left > 0) offLine.push(r); }); });
-    var walk = U.table("tight walk", [th("From loan left to draw to slack"), th("Amount", true)], S.walk.map(function (w) {
-      return el("tr", { class: w.kind === "end" ? "total" : null, title: w.note || null }, el("td", null, w.label, w.est ? U.estMark("Not confirmed.", "not confirmed") : null), num(w.v, { plus: w.kind !== "start" && w.kind !== "end" }));
-    }));
-    var moves = L.contingency.moves, movedSum = moves.reduce(function (a, m) { return a + m.v; }, 0);
-    var slackW = U.together(S.slack, [after.v, -after.pressure]), resW = U.together(L.interest.reserve, [L.interest.left, L.interest.used, L.interest.unconfirmed || 0]), loanW = U.together(L.amount, [L.left_to_draw, L.balance]);
-    return [
-      U.lead({ label: leadLabel(ctx, "loan"), big: usd(L.left_to_draw), was: wasOf(ctx, "loan_left"),
-        chips: [el("span", { class: "chip", title: "The balance holds " + U.exact(L.drawn) + " of draws and " + U.exact(L.interest.used) + " of interest charged. " + (L.interest_unconfirmed ? U.exact(L.interest_unconfirmed) + " more was added to the loan and looks like interest, but is not confirmed and is not in the balance yet." : "Nothing is waiting to be confirmed."),
-          text: loanW(L.balance) + " drawn of " + loanW(L.amount) + " (" + C.percent(L.pct, 1) + ")" })],
-        explain: ctx.W.loan_explain || "", side: U.how("Loan") }),
-      el("div", { class: "tiles" },
-        el("div", { class: "tile" + (after.v < 0 ? " bad" : "") }, el("div", { class: "tile-label", text: after.v < 0 ? "Loan shortfall after priced overruns" : "Slack left after priced overruns" }),
-          el("div", { class: "tile-value", id: "loan-shortfall", text: usd(Math.abs(after.v)) }),
-          el("p", { class: "sub", text: "Slack of " + U.plain(slackW(S.slack)) + " less " + U.plain(slackW(-after.pressure)) + " of priced overruns the loan would pay" + (slackW.cents ? ", " + slackW(after.v) : "") + ". This is the bank's side: the allowance is not in the bank's budget." }), U.how("Loan shortfall")),
-        el("div", { class: "tile" }, el("div", { class: "tile-label", text: "Cash calls before the sale, base case, if the whole allowance is spent" }),
-          el("div", { class: "tile-value", text: base && !base.missing ? usd(base.calls) : U.MISSING }),
-          el("p", { class: "sub", text: "From Pro-forma, at the sale price of " + U.plain(usd(P.opens_on)) + ": the job at expected cost at completion, loan first, then cash calls. It counts what is left of the allowance as spent." }), U.tabLink("Open Pro-forma", "proforma")),
-        el("div", { class: "tile" }, el("div", { class: "tile-label", text: "Bank contingency left" }), el("div", { class: "tile-value", text: usd(L.contingency.left) }),
-          el("p", { class: "sub", text: "Of " + U.plain(usd(L.contingency.original)) + ". " + C.percent(L.contingency.share_of_contract_left, 1) + " of the contract still to bill." }), U.how("Bank contingency")),
-        el("div", { class: "tile" }, el("div", { class: "tile-label", text: "Interest reserve left" }), el("div", { class: "tile-value", text: usd(L.interest.left) }),
-          el("p", { class: "sub", text: U.plain(resW(L.interest.used)) + " charged so far of " + U.plain(resW(L.interest.reserve)) + (L.interest.unconfirmed ? ", and " + U.plain(resW(L.interest.unconfirmed)) + " more not confirmed" : "") + (resW.cents ? ", leaving " + resW(L.interest.left) : "") + "." }), U.how("Interest reserve"))),
-      el("div", { class: "two wideleft" },
-        U.card("Does the loan cover what is left to pay?", L.short_lines.length ? C.plural(L.short_lines.length, "bank line has", "bank lines have") + " less left than is left to pay on " + (L.short_lines.length === 1 ? "it" : "them") + ", short by " + U.plain(usd(shortTotal)) + " in all. The bank can move contingency to a short line."
-          : "Every bank line has at least what is left to pay on it.",
-          U.table("loanlines", head, rows, "loan", false, { ids: [[2, 3, 1], [4, 5, 3]] }),
-          U.button(showAll ? "Show only lines with something left to pay" : "Show all " + L.lines.length + " bank lines", function () { open["loan-all"] = !showAll; ctx.render(); }, "link"),
-          offLine.length ? el("div", { id: "loan-offline" }, el("p", { class: "sub", text: C.plural(offLine.length, "budget row has", "budget rows have") + " money left to pay and " + (offLine.length === 1 ? "draws" : "draw") + " on no bank line, so " + (offLine.length === 1 ? "it is" : "they are") + " not in the table above." }),
-            U.table("tight", [th("Budget row"), th("Left to pay", true), th("Why it draws on no bank line")], offLine.map(function (r) { return el("tr", null, td(r.label), num(r.left), td(r.bank_why, "quiet")); }), "loan-offline")) : null),
-        el("div", null, U.card("Slack: loan money nothing is waiting on", "Point at a row for where it comes from.", walk, U.how("Slack")),
-          moves.length ? U.card("Moves out of the bank's contingency", "Shown to the cent so the moves add up to the total.", U.table("tight tothecent", [th("To"), th("When"), th("Amount", true)],
-            moves.map(function (m) { return el("tr", { title: m.note || null }, td(m.to + " " + m.item), td(m.when), el("td", { class: "num", "data-v": m.v, text: "$" + C.money(m.v) })); })
-              .concat([el("tr", { class: "total" }, td("Moved in all"), td(""), el("td", { class: "num", id: "moves-total", text: "$" + C.money(movedSum) }))]), "moves")) : null))
-    ];
-  };
+    var moves = Ln.contingency.moves, moved = moves.reduce(function (a, m) { return a + m.v; }, 0);
+    return U.box("bank_lines", { title: "Every bank line, and moves out of contingency", tag: U.tagFor("bank_lines") },
+      U.fold("bank-lines", "Bank budget, funded, left and what is left to pay, line by line", function () { return [
+        U.table("loanlines", [th("Bank line"), th("Bank budget", true), th("Funded", true), th("Left on the bank's line", true), th("Left to pay on it", true, "Left to pay on the contract lines and budget rows that draw on this bank line: expected cost at completion less paid."),
+          th("Cover", true, "Left on the bank's line less left to pay on it. A minus means the line is short.", "signed"), th("Funded of budget", true)], rows, "loan", false, { ids: [[2, 3, 1], [4, 5, 3]] }),
+        U.button(showAll ? "Show only lines with something left to pay" : "Show all " + Ln.lines.length + " bank lines", function () { open["loan-all"] = !showAll; ctx.render(); }, "link"),
+        offLine.length ? el("div", { id: "loan-offline" }, el("p", { class: "sub", text: C.plural(offLine.length, "budget row has", "budget rows have") + " money left to pay and " + (offLine.length === 1 ? "draws" : "draw") + " on no bank line, so " + (offLine.length === 1 ? "it is" : "they are") + " not in the table above." }),
+          U.table("tight", [th("Budget row"), th("Left to pay", true), th("Why it draws on no bank line")], offLine.map(function (r) { return el("tr", null, td(r.label), num(r.left), td(r.bank_why, "quiet")); }), "loan-offline")) : null]; }),
+      moves.length ? U.fold("moves", C.plural(moves.length, "move", "moves") + " out of the bank's contingency, " + U.usdPlain(moved) + " in all", function () {
+        return U.table("tight", [th("To"), th("When"), th("Amount", true)], moves.map(function (m) { return el("tr", { title: m.note || null }, td(m.to + " " + m.item), td(m.when), num(m.v)); })
+          .concat([el("tr", { class: "total", id: "moves-total" }, td("Moved in all"), td(""), num(moved))]), "moves"); }) : null);
+  }
 
-  // ---------------------------------------------------------------- overruns and risks
-  T.overruns = function (ctx) {
-    var D = ctx.data, O = D.overruns, h = D.headline, S = D.schedule, after = D.loan.slack.after_priced, cushionW = U.together(D.loan.slack.slack, [after.v, O.loan_base]);
-    var overRows = [];
-    D.budget.groups.forEach(function (g) { g.rows.forEach(function (r) {
-      if (r.over < 100) return;
-      var covered = D.contract.lines.some(function (l) { return l.row === r.key; });
-      overRows.push({ where: covered ? "Budget row, over by its contract lines" : "Budget row", name: r.label, over: r.over, key: r.key });
-    }); });
-    var overLines = O.over_lines.map(function (l) { return { where: "Contract line", name: l.code + " " + l.line, over: l.over, billed_over: l.billed_over }; });
-    var lands = { contract: "A contract line", bank: "A bank line", owner: "Paid by you" };
-    var priced = U.table("tight", [th("Priced overrun"), th("Amount", true), th("Lands on"), th("Status"), th("Source")], O.rows.map(function (r) {
-      return el("tr", null, el("td", null, r.item, r.est ? U.estMark("An estimate, not confirmed in writing.", "estimate, not confirmed") : null), num(r.base), td((lands[r.lands_on] || r.lands_on) + (r.code ? " " + r.code : "")), td(r.status, "quiet"), td(r.source, "quiet"));
-    }).concat([el("tr", { class: "total" }, td("Priced overruns in all"), num(O.all_base), td(""), td(""), td(""))]), "priced");
-    var late = S.lines.filter(function (l) { return l.late; });
-    // the lead is the bank's side only. Pro-forma costs the whole job, so say what it shows, or "Covered" here reads as no cash needed at all
-    var P = D.proforma, base = ((P.cases[String(P.opens_on)] || {}).base || {})[P.lead] || null;
-    var calls = !base || base.missing ? "" : base.calls > 0
-      ? " Pro-forma's base case shows " + U.plain(usd(base.calls)) + " of cash calls before the sale, because it costs the job at expected cost at completion and counts what is left of the allowance as spent."
-      : " Pro-forma's base case shows no cash calls before the sale.";
+  T.loan = function (ctx) {
+    var D = ctx.data, Ln = D.loan, after = Ln.slack.after_priced, c = Ln.contingency, r = Ln.interest, resW = U.together(r.reserve, [r.left, r.used, r.unconfirmed || 0]), loanW = U.together(Ln.amount, [Ln.left_to_draw, Ln.balance]);
     return [
-      U.lead({ label: leadLabel(ctx, "overruns"), big: usd(after.v), neg: after.v < 0, was: wasOf(ctx, "slack_after_priced"),
-        chips: [after.v < 0 ? U.pill("bad", "The loan is short") : U.pill("good", "Covered")],
-        explain: "The loan's slack (" + U.plain(cushionW(D.loan.slack.slack)) + ") less the priced overruns the loan would pay (" + U.plain(cushionW(O.loan_base)) + ")" + (cushionW.cents ? ", " + cushionW(after.v) : "") + ". A minus is a shortfall you and " + ctx.N.partner + " would cover in cash." + calls,
-        side: [U.how("Overruns and risks"), U.facts([["Priced overruns", usd(O.all_base)], ["Of that, estimates not confirmed", usd(O.est_base)], ["Your allowance", usd(O.allowance)], ["Allowance still expected to be spent", usd(O.allowance_left)]], "row")] }),
-      el("div", { class: "two" },
-        el("div", null, U.card("Priced overruns", "Costs with a price that are not in the contract estimate or the budget yet.", priced),
-          U.card("Costs not priced yet", "Known costs with no price. They are counted, never given an amount.",
-            O.unpriced.length ? U.table("tight", [th("Cost"), th("Amount", true), th("Note")], O.unpriced.map(function (u) { return el("tr", null, td((u.code ? u.code + " " : "") + u.item), el("td", { class: "num missing unpriced", text: "not known" }), td(u.note, "quiet")); }), "unpriced") : U.note("None on file."))),
-        el("div", null,
-          U.card("Lines over budget", "Every contract line and budget row expected to finish over. A contract line more than " + U.plain(usd(O.line_limit)) + " over needs both you and " + ctx.N.partner + " to agree (" + O.line_limit_source + ").",
-            overLines.length + overRows.length ? U.table("tight overlist", [th("What"), th("Line or row"), th("Over", true)], overLines.concat(overRows).map(function (x) {
-              return el("tr", { "data-over": x.name }, td(x.where), el("td", null, x.name, x.billed_over ? U.mini("billed past its estimate", "bad") : null, x.over > O.line_limit && x.where === "Contract line" ? U.mini("needs both of you", "warn") : null), num(x.over));
-            }), "overlist") : U.note("Nothing is expected to finish over.")),
-          U.card("Schedule slip and what a month costs", null,
-            U.facts([["Schedule", T.scheduleLead(ctx).big], ["Lines late to start", ctx.data.schedule.plan_only ? el("span", { class: "missing", id: "late-unknown", text: ctx.W.late_plan_only || "Not known yet" }) : String(late.length),
-              "A line is late to start when it is at 0% in the newest schedule and its plan start has passed. With only the plan loaded that cannot be told."],
-              ["One more month costs", [usd(O.month_cost), O.rate_placeholder ? U.estMark("The loan rate is a placeholder until a bank statement gives the real one.", "placeholder rate") : null], "One month of interest on the full loan at the rate in the inputs, plus the monthly holding cost."]]),
-            U.tabLink("Open Schedule", "schedule"), " ", U.how("What one more month costs")))
-      )];
+      U.band([
+        U.key({ id: "slack-after", big: true, label: after.v < 0 ? "Loan short after priced overruns" : "Left after priced overruns", tag: U.tagFor("slack_after"), value: U.usdPlain(Math.abs(after.v)), title: U.exact(after.v), tone: after.v < 0 ? "badt" : "", sub: after.v < 0 ? "You and " + ctx.N.partner + " would cover it in cash" : "Loan money no known bill is waiting on" }),
+        U.key({ id: "balance", label: "Loan balance", tag: U.tagFor("loan_balance"), value: loanW(Ln.balance), sub: C.percent(Ln.pct, 0) + " of the " + U.plain(loanW(Ln.amount)) + " loan" }),
+        U.key({ id: "left-to-draw", label: "Left to draw", tag: U.tagFor("left_to_draw"), value: loanW(Ln.left_to_draw), sub: [ctx.N.lender + "'s money still to come"] }),
+        U.key({ id: "contingency", label: "Bank contingency left", tag: U.tagFor("contingency"), value: usd(c.left), sub: "of " + U.plain(usd(c.original)) + ", " + C.percent(c.share_of_contract_left, 1) + " of what is left to bill" }),
+        U.key({ id: "reserve", label: "Interest reserve left", tag: U.tagFor("reserve_left"), value: resW(r.left), sub: "of " + U.plain(resW(r.reserve)) + ". " + U.plain(resW(r.used)) + " used" + (r.unconfirmed ? ", " + U.plain(resW(r.unconfirmed)) + " more not confirmed" : "") })], "five"),
+      drawsCard(ctx), el("div", { class: "two" }, el("div", { class: "stack" }, shortCard(ctx), registerCard(ctx)), el("div", { class: "stack" }, walkCard(ctx), bankLines(ctx)))
+    ];
   };
 })();

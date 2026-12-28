@@ -30,29 +30,6 @@
   /** Cents rounded to a whole dollar, still in cents, halves away from zero. */
   function wholeCents(c) { var a = Math.abs(Math.round(c)), w = Math.floor(a / 100) + (a % 100 >= 50 ? 1 : 0); return (c < 0 ? -w : w) * 100; }
 
-  /** True when whole dollars keep the sum: the parts, each rounded on its own, add up to the total rounded on its own. */
-  function addsUpWhole(total, parts) { return parts.reduce(function (a, p) { return a + wholeCents(p); }, 0) === wholeCents(total); }
-
-  /**
-   * True when whole dollars would break a sum that holds in cents, anywhere in a table: down a column (the rows under
-   * a row add up to it) or across a row (ids are [a, b, c] where a + b = c). Then the table shows cents instead.
-   * A sum that does not hold in cents is not a sum, and is never counted as broken.
-   */
-  function roundingBreaks(node, kidsOf, keys, ids) {
-    function has(v) { return v !== null && v !== undefined; }
-    var kids = kidsOf(node) || [];
-    var down = kids.length > 0 && keys.some(function (k) {
-      var vals = kids.map(function (x) { return x[k]; });
-      if (!has(node[k]) || !vals.every(has)) return false;
-      return vals.reduce(function (a, v) { return a + v; }, 0) === node[k] && !addsUpWhole(node[k], vals);
-    });
-    var across = (ids || []).some(function (t) {
-      var a = node[t[0]], b = node[t[1]], c = node[t[2]];
-      return has(a) && has(b) && has(c) && a + b === c && !addsUpWhole(c, [a, b]);
-    });
-    return down || across || kids.some(function (x) { return roundingBreaks(x, kidsOf, keys, ids); });
-  }
-
   /** An amount the way the display rule says: "whole_dollars" or "cents". */
   function show(cents, rule, opts) { return rule === "whole_dollars" ? dollars(cents, opts) : money(cents, opts); }
 
@@ -227,7 +204,7 @@
   function shortDate(iso) { return iso ? MONTHS[parseInt(iso.slice(5, 7), 10) - 1] + " " + parseInt(iso.slice(8, 10), 10) : ""; }
 
   var api = { money: money, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, axisLabels: axisLabels, sortBy: sortBy, change: change,
-    parseMoney: parseMoney, roundCents: roundCents, wholeCents: wholeCents, addsUpWhole: addsUpWhole, roundingBreaks: roundingBreaks, ageDays: ageDays, search: search, usDate: usDate, monthName: monthName, shortDate: shortDate,
+    parseMoney: parseMoney, roundCents: roundCents, wholeCents: wholeCents, ageDays: ageDays, search: search, usDate: usDate, monthName: monthName, shortDate: shortDate,
     percent: percent, plural: plural, sourceProblem: sourceProblem, dataProblem: dataProblem, indexProblem: indexProblem, tabsFor: tabsFor, fill: fill, DATA_SCHEMA: 2 };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetCore = api;

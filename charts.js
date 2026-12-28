@@ -184,11 +184,11 @@
       var rj = refAt(j);
       if (rj !== null && rj !== undefined) rows.push({ name: o.ref.label, value: fmt(rj), kind: "ref" });
       var box = root.getBoundingClientRect();
-      showTip(o.labels[j] + (o.period ? " " + o.period : "") + (o.partial && j === upto - 1 ? " " + o.partial : ""), rows, box.left + cx(j) + (stacked ? Math.min(12, band / 2) : 0), box.top + top + ph * 0.35);
+      showTip(o.labels[j] + (o.period ? " " + o.period : "") + (o.partial && j === upto - 1 ? " " + o.partial : ""), rows, box.left + (cx(j) + (stacked ? Math.min(12, band / 2) : 0)) * box.width / W, box.top + (top + ph * 0.35) * box.width / W);
     }
     function leave() { at = -1; wash.setAttribute("visibility", "hidden"); cross.setAttribute("visibility", "hidden"); dots.forEach(function (d) { d.setAttribute("visibility", "hidden"); }); hideTip(); }
     root.addEventListener("pointermove", function (e) {
-      var box = root.getBoundingClientRect(), px = e.clientX - box.left, py = e.clientY - box.top;
+      var box = root.getBoundingClientRect(), k = W / box.width, px = (e.clientX - box.left) * k, py = (e.clientY - box.top) * k;
       if (px < left || px > W - right || py < top - 6 || py > top + ph + 6) return leave();
       var j = Math.floor((px - left) / band);
       if (j >= upto) return leave();
@@ -205,28 +205,89 @@
     holder.replaceChildren(root);
   }
 
-  /** Twelve small bars for a tile: the shape of the year at a glance. The newest month is blue when it is a plus and orange when it is a minus. */
-  function spark(values, upto, label) {
-    var W = 120, H = 30, n = values.length, band = W / n, bw = Math.max(3, band - 3), lo = 0, hi = 0, i;
-    upto = upto === undefined ? n : Math.min(n, upto);
-    for (i = 0; i < upto; i++) { hi = Math.max(hi, values[i] || 0); lo = Math.min(lo, values[i] || 0); }
-    var span = (hi - lo) || 1, y = function (v) { return 1 + (H - 2) * (hi - v) / span; };
-    var root = s("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, class: "spark", role: "img", "aria-label": label });
-    root.appendChild(s("line", { x1: 0, x2: W, y1: y(0), y2: y(0), stroke: AXIS, "stroke-width": 1, "shape-rendering": "crispEdges" }));
-    for (i = 0; i < upto; i++) {
-      var v = values[i] || 0;
-      if (!v) continue;
-      var y0 = y(0), y1 = y(v);
-      if (Math.abs(y1 - y0) < 1.5) y1 = y0 + (v > 0 ? -1.5 : 1.5);
-      root.appendChild(s("rect", { x: i * band + (band - bw) / 2, y: Math.min(y0, y1), width: bw, height: Math.abs(y1 - y0), rx: 1, fill: i !== upto - 1 ? COLORS.gray : v < 0 ? COLORS.orange : COLORS.blue }));
-    }
-    return root;
+  // ---------------------------------------------------------------- lines on a time axis
+  /**
+   * Lines over time, drawn to the width there is.
+   *   series  [{ name, color, area, dots, points: [[x, cents]], end: [text, text under it] }]   x in days
+   *   ticks   [{ x, text }] on the time axis, dropped where they would touch
+   *   stops   [{ x, title, rows: [{ name, value, color, kind }] }] what pointing at a place says, the nearest one is taken
+   *   height, title (read by screen readers), right (room for the words at the end of a line)
+   */
+  function trend(opts) {
+    var node = h("div", "chart"), holder = h("div", "chart-plot");
+    node.appendChild(holder);
+    node.draw = function () { var w = holder.clientWidth; if (w > 0) drawTrend(holder, opts, w); };
+    return node;
   }
+  function drawTrend(holder, o, W) {
+    var H = o.height || 240, left = 46, right = o.right === undefined ? 96 : o.right, top = 12, bottom = 24, hi = 0, x0 = Infinity, x1 = -Infinity;
+    o.series.forEach(function (sr) { sr.points.forEach(function (p) { hi = Math.max(hi, p[1]); x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); }); });
+    if (o.from !== undefined) x0 = o.from;
+    if (o.to !== undefined) x1 = o.to;
+    var ticks = C.niceTicks(0, hi, H < 200 ? 3 : 4), names = C.axisLabels(ticks), max = ticks[ticks.length - 1];
+    var X = function (v) { return left + (v - x0) / Math.max(1, x1 - x0) * (W - left - right); }, Y = function (v) { return top + (1 - v / max) * (H - top - bottom); };
+    var root = s("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": o.title, tabindex: "0", class: "chart-svg" });
+    ticks.forEach(function (t, i) {
+      root.appendChild(s("line", { x1: left, x2: W - right, y1: Y(t), y2: Y(t), stroke: t === 0 ? AXIS : GRID, "stroke-width": 1 }));
+      root.appendChild(s("text", { x: left - 8, y: Y(t) + 4, "text-anchor": "end", class: "tick" }, names[i]));
+    });
+    var last = -Infinity;
+    (o.ticks || []).forEach(function (t) { var at = X(t.x); if (at - last < 46 || at < left - 1 || at > W - right + 1) return; last = at; root.appendChild(s("text", { x: at, y: H - 6, "text-anchor": "middle", class: "tick" }, t.text)); });
+    var placed = [];
+    o.series.forEach(function (sr) {
+      if (!sr.points.length) return;
+      var d = sr.points.map(function (p, i) { return (i ? "L" : "M") + X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1); }).join(""), end = sr.points[sr.points.length - 1];
+      if (sr.area) root.appendChild(s("path", { d: d + "L" + X(end[0]).toFixed(1) + "," + Y(0) + "L" + X(sr.points[0][0]).toFixed(1) + "," + Y(0) + "Z", fill: sr.color, opacity: 0.1 }));
+      root.appendChild(s("path", { d: d, fill: "none", stroke: sr.color, "stroke-width": sr.area || sr.dots ? 2.5 : 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+      (sr.dots || [sr.points.length - 1]).forEach(function (i) { root.appendChild(s("circle", { cx: X(sr.points[i][0]), cy: Y(sr.points[i][1]), r: 4.5, fill: sr.color, stroke: SURFACE, "stroke-width": 2 })); });
+      if (sr.end) placed.push({ x: X(end[0]) + 9, y: Y(end[1]) + (sr.below ? 16 : 4), text: sr.end });
+    });
+    placed.forEach(function (l) { l.text.forEach(function (t, i) { if (t) root.appendChild(s("text", { x: l.x, y: l.y + i * 14, class: i ? "tick" : "datalabel" }, t)); }); });
+    var stops = o.stops || [], cross = s("line", { y1: top, y2: H - bottom, stroke: AXIS, "stroke-width": 1, visibility: "hidden" }), at = -1;
+    root.appendChild(cross);
+    function point(i) {
+      if (!stops.length) return;
+      at = Math.max(0, Math.min(stops.length - 1, i));
+      var st = stops[at], box = root.getBoundingClientRect(), k = box.width / W;
+      cross.setAttribute("x1", X(st.x)); cross.setAttribute("x2", X(st.x)); cross.setAttribute("visibility", "visible");
+      showTip(st.title, st.rows, box.left + X(st.x) * k, box.top + H * k * 0.35);
+    }
+    function leave() { at = -1; cross.setAttribute("visibility", "hidden"); hideTip(); }
+    root.addEventListener("pointermove", function (e) {
+      var box = root.getBoundingClientRect(), px = (e.clientX - box.left) * W / box.width, best = -1;
+      if (px < left - 10 || px > W - right + 10) return leave();
+      stops.forEach(function (st, i) { if (best < 0 || Math.abs(X(st.x) - px) < Math.abs(X(stops[best].x) - px)) best = i; });
+      if (best !== at) point(best);
+    });
+    root.addEventListener("pointerleave", leave); root.addEventListener("blur", leave);
+    root.addEventListener("focus", function () { if (root.matches(":focus-visible")) point(stops.length - 1); });
+    root.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowLeft") { point(at < 0 ? stops.length - 1 : at - 1); e.preventDefault(); }
+      else if (e.key === "ArrowRight") { point(at + 1); e.preventDefault(); }
+      else if (e.key === "Escape") leave();
+    });
+    holder.replaceChildren(root);
+  }
+
+  /** A few lines of words beside whatever carries data-t: shown to a pointer and to the keyboard. Text only, never markup. */
+  function showWords(node) {
+    var t = tip(), lines = node.getAttribute("data-t").split("\n"), box = node.getBoundingClientRect();
+    t.replaceChildren.apply(t, lines.map(function (l, i) { return h("div", i ? "tip-line" : "tip-first", l); }));
+    t.hidden = false;
+    var vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight, w = t.offsetWidth, ht = t.offsetHeight;
+    t.style.left = Math.max(8, Math.min(vw - w - 8, box.left)) + "px";
+    t.style.top = (box.bottom + ht + 12 > vh ? Math.max(8, box.top - ht - 8) : box.bottom + 8) + "px";
+  }
+  function wordsOf(e) { return e.target && e.target.closest ? e.target.closest("[data-t]") : null; }
+  document.addEventListener("pointerover", function (e) { var n = wordsOf(e); if (n) showWords(n); });
+  document.addEventListener("pointerout", function (e) { if (wordsOf(e)) hideTip(); });
+  document.addEventListener("focusin", function (e) { var n = wordsOf(e); if (n && n.matches(":focus-visible")) showWords(n); });
+  document.addEventListener("focusout", function (e) { if (wordsOf(e)) hideTip(); });
 
   /** Draw every chart now in the page. Charts need their real width, so this runs after the page is laid out. */
   function drawAll(scope) { Array.prototype.forEach.call((scope || document).querySelectorAll(".chart"), function (n) { if (n.draw) n.draw(); }); }
   var waiting = null;
   window.addEventListener("resize", function () { clearTimeout(waiting); waiting = setTimeout(function () { hideTip(); drawAll(); }, 80); });
 
-  window.BudgetCharts = { chart: chart, spark: spark, drawAll: drawAll, hideTip: hideTip, colors: COLORS };
+  window.BudgetCharts = { chart: chart, trend: trend, drawAll: drawAll, hideTip: hideTip, colors: COLORS };
 })();
