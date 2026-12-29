@@ -140,7 +140,7 @@
       reader.readAsText(f);
       e.target.value = "";
     } });
-    return U.box("copies", { title: "Save a copy, Bring back a copy" }, el("p", { class: "sm mut", text: "A copy is a file with every saved option, note and done mark: " + C.plural(count, "option", "options") + " and " + C.plural(store.notes.length, "note", "notes") + " now. Bring back a copy adds to what is here and replaces nothing." }),
+    return U.box("copies", { title: "Save a copy, Bring back a copy" }, el("p", { class: "sm mut", text: "A copy is a file with every option, note, done mark and project you added: " + C.plural(count, "option", "options") + " and " + C.plural(store.notes.length, "note", "notes") + " now. Bring back a copy adds to what is here and replaces nothing." }),
       el("div", { class: "cardbar" }, U.button("Save a copy", function () { saveFile("development-budget-proforma-copy-" + ctx.today() + ".json", S.copyText(ctx.store(), stamp())); ctx.say("A copy was saved to your downloads."); ctx.render(); }, "btn"),
         U.button("Bring back a copy", function () { document.getElementById("copy-file").click(); }, "btn"), file));
   }

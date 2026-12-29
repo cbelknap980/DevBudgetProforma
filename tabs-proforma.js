@@ -4,7 +4,7 @@
    worked by the page's engine (proforma.js), which is held to the builder within one cent at every list price. */
 (function () {
   "use strict";
-  var C = window.BudgetCore, L = window.BudgetLogic, U = window.BudgetUI, P = window.BudgetProforma, T = window.BudgetTabs = window.BudgetTabs || {};
+  var C = window.BudgetCore, L = window.BudgetLogic, U = window.BudgetUI, P = window.BudgetProforma, T = window.BudgetTabs = window.BudgetTabs || {}, V = T.plan;
   var el = U.el, usd = U.usd, th = U.th, td = U.td;
   var MISS = U.MISSING;
 
@@ -29,24 +29,13 @@
     return out;
   };
 
-  // ---------------------------------------------------------------- the inputs: what is typed, and what they start at
+  // ---------------------------------------------------------------- the option on screen
   function buyerOf(pf) { return (pf.sale_costs || []).filter(function (c) { return c.key === "buyer_commission"; })[0] || null; }
   function startsAt(pf) { var b = buyerOf(pf); return { price: pf.opens_on, hard: pf.model.totals.hard, months: 0, buyer: b ? b.pct : 0, rate: pf.settings.loan_rate === undefined || pf.settings.loan_rate === null ? pf.model.loan.rate : pf.settings.loan_rate }; }
-  /** The inputs on screen. The price is kept in the browser until Reset; the other four last until Reset or a reload. */
-  function typedNow(ctx) {
-    var kept = ctx.store().prices[ctx.data.id], t = Object.assign(startsAt(ctx.data.proforma), ctx.state.typed);
-    if (typeof kept === "number") t.price = kept;
-    return t;
-  }
-  function setInput(ctx, key, v) {
-    var start = startsAt(ctx.data.proforma);
-    if (key === "price") ctx.mutate(function (s) { if (v === start.price) delete s.prices[ctx.data.id]; else s.prices[ctx.data.id] = v; return s; });
-    else { ctx.state.typed = Object.assign({}, ctx.state.typed); if (v === start[key]) delete ctx.state.typed[key]; else ctx.state.typed[key] = v; }
-  }
-  function changed(ctx) { var a = typedNow(ctx), b = startsAt(ctx.data.proforma); return ["price", "hard", "months", "buyer", "rate"].filter(function (k) { return a[k] !== b[k]; }); }
-  function resetAll(ctx) { ctx.state.typed = {}; ctx.state.raw = {}; ctx.mutate(function (s) { delete s.prices[ctx.data.id]; return s; }); ctx.render(); }
-  T.perSf = function (ctx) { return ctx.store().per === "sf"; };
-  T.perToggle = function (ctx) { return U.toggle([["total", "Total $"], ["sf", "$ per SF"]], T.perSf(ctx) ? "sf" : "total", function (k) { ctx.state.raw = {}; ctx.state.deal.raw = {}; ctx.mutate(function (s) { s.per = k; return s; }); ctx.render(); }, "Prices and hard cost in total or per finished square foot"); };
+  /** An option keeps only what the owner changed, so the rest moves with the next refresh. The published numbers are the option with nothing changed. */
+  function optionOf(ctx) { return V.options(ctx, { name: ctx.data.proforma.option_name || "Current plan", inputs: {} }); }
+  function priceNow(ctx) { var v = optionOf(ctx).now.inputs.price; return typeof v === "number" ? v : ctx.data.proforma.opens_on; }
+  function setPrice(ctx, cents) { var O = optionOf(ctx), t = Object.assign({}, O.now.inputs); if (cents === ctx.data.proforma.opens_on) delete t.price; else t.price = cents; O.write(t); }
 
   /** Every case at a set of inputs, under both interest rules: rows[case][rule] is a result or { missing }. */
   function runAll(ctx, t) {
@@ -75,54 +64,15 @@
     st.pfCache[key] = { rows: rows, isList: isList, plain: plain };
     return st.pfCache[key];
   }
-  function gridsAt(ctx, t) {
-    var pf = ctx.data.proforma, st = ctx.state, key = "g" + [t.price, t.buyer, t.rate].join("|"), out = {};
-    st.pfCache = st.pfCache || {};
-    if (st.pfCache[key]) return st.pfCache[key];
-    var settings = P.typedCase(pf.model, pf.settings, { price: t.price / 100, hard: pf.model.totals.hard, months: 0, buyer: t.buyer, rate: t.rate }, null, pf.sale_costs).settings, model = P.atRate(pf.model, settings);
-    ["owner", "project"].forEach(function (which) {
-      out[which] = {};
-      ["at_cost", "at_market"].forEach(function (view) { out[which][view] = { excel: P.grid(model, settings, pf.rules, which, view, "excel", "excel"), full: P.grid(model, settings, pf.rules, which, view, "full", "full") }; });
-    });
-    st.pfCache[key] = out;
-    return out;
-  }
   /** The whole dollars shown for a case's profit split, so the parts add up to the total as shown (rounding rule). Values in cents. */
   function wholeParts(r) {
     var w = U.wholeCents, total = w(r.at_cost.profit), before = w(r.at_cost.owner_profit + r.owner_alone), alone = w(r.owner_alone), land = w(r.at_cost.profit - r.at_market.profit);
     return { profit: { at_cost: total, at_market: total - land }, owner: { at_cost: before - alone, at_market: before - alone - land }, partner: total - before, alone: alone };
   }
-  /** A price as a column name: $310K. */
-  T.thousands = function (dollars) { return "$" + (Math.round(dollars / 100) / 10).toLocaleString("en-US") + "K"; };
-  T.saleModel = function (ctx, plainOnly) {
-    var pf = ctx.data.proforma, t = typedNow(ctx);
-    if (plainOnly) t = Object.assign(startsAt(pf), { price: t.price });
+  T.saleModel = function (ctx) {
+    var pf = ctx.data.proforma, t = Object.assign(startsAt(pf), { price: priceNow(ctx) });
     return { typed: t, price: { cents: t.price, typed: t.price !== pf.opens_on }, at: runAll(ctx, t), lead: pf.lead, other: pf.lead === "excel" ? "full" : "excel" };
   };
-
-  function returnText(ret, words) {
-    if (!ret) return { text: MISS, cls: "missing" };
-    if (ret.state === "rate") return { text: C.percent(ret.rate, 1), cls: ret.rate < 0 ? "neg" : "", v: ret.rate };
-    if (ret.state === "lost") return { text: words.lost + ": " + U.usdPlain(Math.round(ret.loss * 100)) + " lost, " + (ret.multiple === null ? "no" : ret.multiple.toFixed(2) + "x") + " money multiple", cls: "neg noret", v: null };
-    return { text: words.none + ": " + ret.reason, cls: "noret", v: null };
-  }
-  /** A return in a few words, for the place beside another method's figure: the rate, or that there is none and what was lost. */
-  function shortReturn(ret, words) {
-    if (!ret) return MISS;
-    if (ret.state === "rate") return C.percent(ret.rate, 1);
-    if (ret.state === "cannot") return ret.reason;
-    var none = words.none.charAt(0).toLowerCase() + words.none.slice(1);
-    return ret.state === "lost" ? none + ", " + U.usdPlain(Math.round(ret.loss * 100)) + " lost" : none;
-  }
-  /** Whether two methods' returns differ enough to show both: two rates more than the rule's points apart, one with a rate and one
-   *  without, or two losses more than the rule's dollars apart. `both` is show_both_when in the rules file. */
-  function returnsDiffer(a, b, both) {
-    if (!a || !b) return false;
-    if (a.state === "rate" && b.state === "rate") return Math.abs(a.rate - b.rate) > both.points;
-    if (a.state !== b.state) return true;
-    return a.state === "lost" && Math.abs(a.loss - b.loss) > both.dollars;
-  }
-  function multipleText(ret) { return !ret || ret.multiple === null || ret.multiple === undefined ? "" : ret.multiple.toFixed(2) + "x"; }
 
   // ---------------------------------------------------------------- Overview: the profit, and what the sale leaves at each price
   function neg(v) { return v !== null && v < 0 ? "badt" : null; }
@@ -134,325 +84,267 @@
   function amount(m, kase, view) { return el("span", { class: neg(m.v), "data-sale": kase + "-" + view, title: m.v === null ? m.why : U.exact(m.real), text: m.v === null ? MISS : U.usdPlain(m.v) }); }
   function landAt(pf) { return "land at " + U.usdPlain(pf.land.value); }
   T.profitKey = function (ctx) {
-    var pf = ctx.data.proforma, price = T.saleModel(ctx, true).price;
+    var pf = ctx.data.proforma, price = T.saleModel(ctx).price;
     return U.key({ id: "profit", label: "Your profit at " + U.usdPlain(price.cents), tag: U.tagFor("profit"), value: amount(mine(ctx, price.cents, "base", "at_cost"), "base", "at_cost"),
       second: el("span", { class: "d" }, amount(mine(ctx, price.cents, "downside", "at_cost"), "downside", "at_cost")),
       sub: ["Base, then downside. With " + landAt(pf) + ": ", amount(mine(ctx, price.cents, "base", "at_market"), "base", "at_market"), " and ", amount(mine(ctx, price.cents, "downside", "at_market"), "downside", "at_market")] });
   };
   T.saleCard = function (ctx) {
-    var pf = ctx.data.proforma, price = T.saleModel(ctx, true).price, now = runAll(ctx, Object.assign(startsAt(pf), { price: price.cents })).rows.base[pf.lead];
+    var pf = ctx.data.proforma, price = T.saleModel(ctx).price, now = runAll(ctx, Object.assign(startsAt(pf), { price: price.cents })).rows.base[pf.lead];
     var list = pf.prices.filter(function (x) { return x.list || x.price === price.cents; }).slice();
     if (!list.some(function (x) { return x.price === price.cents; })) list.push({ price: price.cents, label: "Your price" });
     list.sort(function (a, b) { return a.price - b.price; });
-    var small = changed(ctx).filter(function (k) { return k !== "price"; }).length;
+    var small = Object.keys(optionOf(ctx).now.inputs).filter(function (k) { return k !== "price" && k !== "per"; }).length;
     return U.box("sale", { title: "What the sale leaves you", tag: U.tagFor("profit"), corner: U.tabLink("Change the price", "proforma") },
       U.table("tight prices", [th("Sale price", false, null, "signed"), th("Base", true, null, "signed"), th("Downside", true, "Price 10% lower, hard cost 10% higher, sale 3 months later.", "signed"), th("Base, " + landAt(pf), true, null, "signed")], list.map(function (x) {
-        return U.row("click" + (x.price === price.cents ? " on" : ""), function () { setInput(ctx, "price", x.price); ctx.render(); }, el("td", { "data-v": x.price, "data-price": x.price, title: x.label }, usd(x.price)),
+        return U.row("click" + (x.price === price.cents ? " on" : ""), function () { setPrice(ctx, x.price); ctx.render(); }, el("td", { "data-v": x.price, "data-price": x.price, title: x.label }, usd(x.price)),
           [["base", "at_cost"], ["downside", "at_cost"], ["base", "at_market"]].map(function (k) { var m = mine(ctx, x.price, k[0], k[1]); return U.num(m.v, { cls: neg(m.v) || "", why: m.why }); }));
       }), "ov-prices", false, { asIs: true }),
       now.missing ? null : el("p", { class: "sm mut", id: "ov-even" }, "Break-even in the base case is ", usd(now.at_cost.break_even), " with land at your cost."),
-      small ? el("p", { class: "note warn", id: "ov-whatif", text: "Inputs changed on Pro-forma are not in this table: it shows each price with everything else as published." }) : null);
+      small ? el("p", { class: "note warn", id: "ov-whatif", text: "The option on Pro-forma has other changes. This table shows the published numbers." }) : null);
   };
 
-  /** One measure across the three cases and both land views. get(result, view) returns { text, cls, title, v, other } or a plain value. */
-  function caseTable(ctx, M) {
-    var D = ctx.data, pf = D.proforma, cfg = pf.rules, views = cfg.land_views, N = ctx.N, both = cfg.show_both_when;
-    var otherName = M.lead === "excel" ? "fuller interest" : "the workbook's interest rule";
-    var head1 = el("tr", null, el("th", { rowspan: "2", text: "With the loan: your money" }), cfg.cases.map(function (c) { return el("th", { colspan: "2", class: "casehead", title: c.explain, text: c.label }); }));
-    var head2 = el("tr", null, cfg.cases.map(function (c) { return views.map(function (v) { return el("th", { class: "num viewhead", title: v.explain, text: v.label }); }); }));
-    function cell(r, o, view, caseKey, key) {
-      if (!r || r.missing) return el("td", { class: "num missing", title: r ? r.missing : null, text: MISS });
-      var a = o && !o.missing ? o : null;
-      return function (get) {
-        var x = get(r, view), y = a ? get(a, view) : null;
-        if (x === null || x === undefined) return el("td", { class: "num quiet", text: "" });
-        var differs = y && x.v !== null && x.v !== undefined && y.v !== null && y.v !== undefined && Math.abs(x.v - y.v) > (x.kind === "rate" ? both.points : both.dollars * 100) && U.plain(y.text) !== U.plain(x.text);
-        // a return with a rate under one method and none under the other, or two losses apart, shows both as well
-        var other = differs ? U.plain(y.text) : y && x.ret && y.ret && !(x.ret.state === "rate" && y.ret.state === "rate") && returnsDiffer(x.ret, y.ret, both) ? shortReturn(y.ret, cfg.return) : null;
-        return el("td", { class: "num " + (x.cls || ""), title: x.title || null, "data-k": key + "-" + caseKey + "-" + view }, x.text,
-          other !== null ? el("span", { class: "beside", title: "The same figure with " + otherName + ".", text: otherName + ": " + other }) : null);
-      };
-    }
-    function row(label, key, get, same, howTerm, cls) {
-      var tds = [];
-      cfg.cases.forEach(function (c) {
-        var r = M.at.rows[c.key][M.lead], o = M.at.rows[c.key][M.other];
-        if (same) {
-          var one = cell(r, o, "at_cost", c.key, key);
-          var node = typeof one === "function" ? one(get) : one;
-          node.setAttribute("colspan", "2"); node.classList.add("spans");
-          tds.push(node);
-        } else views.forEach(function (v) { var one = cell(r, o, v.key, c.key, key); tds.push(typeof one === "function" ? one(get) : one); });
+  // ---------------------------------------------------------------- the pro-forma: every input of the option, filled out
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function clean(v) { return +v.toFixed(6); }
+  /** The published value of every input the owner can change. Dollars and shares. */
+  function published(ctx) {
+    var D = ctx.data, pf = D.proforma, s = startsAt(pf), cfg = pf.rules, down = cfg.cases.filter(function (c) { return c.key === "downside"; })[0], up = cfg.upside || { price_change: 0.1, hard_change: -0.1, months: 0 };
+    var out = { price: pf.opens_on, months: 0, rate: s.rate, land: pf.land.value / 100, staging: pf.staging.pick === "llc" ? pf.staging.amount / 100 : 0, d_price: down.price_change, d_hard: down.hard_change, d_months: down.months, u_price: up.price_change, u_hard: up.hard_change, u_months: up.months };
+    (pf.sale_costs || []).forEach(function (c) { out["pct_" + c.key] = c.pct; });
+    return out;
+  }
+  /** The budget's rows as cost lines: the contract by division, every other row as it is. Whole cents. */
+  function costLines(ctx) {
+    if (ctx.state.pfLines) return ctx.state.pfLines;
+    var tree = L.budgetTree(ctx.data), out = [];
+    (tree.kids || []).forEach(function (g) {
+      var key = g.key.replace(/^g:/, "");
+      (g.kids || []).forEach(function (r) {
+        var split = (r.kids || []).filter(function (k) { return k.kind === "division"; });
+        (split.length > 1 ? split : [r]).forEach(function (n) { out.push({ id: n.key.replace(/[^A-Za-z0-9]+/g, "-"), g: g.group || key, name: n.label, v: n.e, paid: n.p, at: monthsAt(ctx, g.group || key, r) }); });
       });
-      return el("tr", { class: cls || null, "data-row": key }, el("td", null, howTerm ? U.how(howTerm, label) : label), tds);
-    }
-    function money(v, title) { return { text: usd(v), cls: v < 0 ? "neg" : "", v: v, title: title }; }
-    function shownMoney(shown, real) { return { text: U.usdOf(shown, real), cls: shown < 0 ? "neg" : "", v: real }; }
-    function rate(ret) { var t = returnText(ret, cfg.return); return { text: t.text, cls: t.cls, v: t.v, kind: "rate", ret: ret }; }
-    function splitText(total, own) { var s = U.split(total, own); return { text: total === 0 ? "$0" : s[0] + " (you " + s[1] + ", " + N.partner + " " + s[2] + ")", v: total }; }
-    var anyAlone = cfg.cases.some(function (c) { var r = M.at.rows[c.key][M.lead]; return r && !r.missing && r.owner_alone; });
-    var body = [
-      row("Project profit after financing", "profit", function (r, v) { return shownMoney(wholeParts(r).profit[v], r[v].profit); }, false, "Project profit after financing"),
-      row("Margin on cost", "margin", function (r, v) { return { text: C.percent(r[v].margin, 1), cls: r[v].margin < 0 ? "neg" : "", v: r[v].margin, kind: "rate" }; }, false, "Margin on cost"),
-      row("Your profit", "owner", function (r, v) { return shownMoney(wholeParts(r).owner[v], r[v].owner_profit); }, false, "Your profit and the partner's", "strong"),
-      row(ctx.W.partner_profit || "The partner's profit", "partner", function (r) { return shownMoney(wholeParts(r).partner, r.partner_profit); }, true, "Your profit and the partner's"),
-      anyAlone ? row("Cost that is yours alone", "alone", function (r) { return shownMoney(wholeParts(r).alone, r.owner_alone); }, true, "Cost that is yours alone") : null,
-      row("Your return a year", "owner_return", function (r, v) { return rate(r[v].owner_return); }, false, "Return a year", "strong"),
-      row("Your money multiple", "owner_multiple", function (r, v) { var m = r[v].owner_return; return { text: multipleText(m), v: m && m.multiple !== null ? m.multiple * 100 : null, kind: "rate" }; }, false, "Money multiple"),
-      row("Value today at your discount rate (" + C.percent(pf.model.discount.owner, 0) + ")", "owner_value", function (r, v) { return money(r[v].owner_value_today); }, false, "Value today"),
-      row("Interest, against a reserve of " + U.usdPlain(pf.interest_reserve), "interest", function (r) { return money(r.interest, r.interest > pf.interest_reserve ? "Past the interest reserve by " + U.usdPlain(r.interest - pf.interest_reserve) + "." : "Inside the interest reserve."); }, true, "Interest"),
-      row("Cash calls before the sale", "calls", function (r) { return splitText(r.calls, r.calls_owner); }, true, "Cash calls before the sale"),
-      row("First cash call", "first_call", function (r) { return { text: r.first_call_month === null || r.first_call_month === undefined ? "none" : C.monthName(pf.model.dates[r.first_call_month]), v: null }; }, true, "Cash calls before the sale"),
-      row("Cash needed at closing", "closing", function (r) { return splitText(r.closing, r.closing_owner); }, true, "Cash needed at closing"),
-      row("Break-even sale price", "break_even", function (r, v) {
-        var x = r[v];
-        return { text: usd(x.break_even) + (x.break_even_list !== undefined ? " (a list price of " + U.plain(usd(x.break_even_list)) + ")" : ""), v: x.break_even };
-      }, false, "Break-even price"),
-      el("tr", { class: "section" }, el("td", { colspan: String(1 + cfg.cases.length * 2), text: "Before the loan: the project" })),
-      row("Project profit before the loan", "project_profit", function (r, v) { return money(r[v].project_profit); }, false, "Before the loan"),
-      row("Project return a year", "project_return", function (r, v) { return rate(r[v].project_return); }, false, "Return a year"),
-      row("Project money multiple", "project_multiple", function (r, v) { var m = r[v].project_return; return { text: multipleText(m), v: m && m.multiple !== null ? m.multiple * 100 : null, kind: "rate" }; }, false, "Money multiple"),
-      row("Project value today (" + C.percent(pf.model.discount.project, 0) + ")", "project_value", function (r, v) { return money(r[v].project_value_today); }, false, "Value today")
-    ];
-    return el("table", { class: "cases" }, el("thead", null, head1, head2), el("tbody", null, body));
-  }
-
-  function gridCard(ctx, M, which, view, title) {
-    var pf = ctx.data.proforma, cfg = pf.rules, steps = cfg.grid.steps, g = gridsAt(ctx, M.typed)[which][view], lead = g[M.lead], other = g[M.other], target = pf.model.target_return;
-    var pctText = function (x) { return (x > 0 ? "+" : "") + Math.round(x * 100) + "%"; };
-    var head = el("tr", null, el("th", { class: "corner", text: "Cost \\ Price" }), steps.map(function (e) { return el("th", { class: "num", text: pctText(e) }); }));
-    var rows = lead.map(function (r, i) {
-      return el("tr", null, el("th", { class: "num", text: pctText(steps[i]) }), r.map(function (cellv, j) {
-        var o = other[i][j];
-        if (cellv.state === "cannot") return el("td", { class: "gcell cannot", title: cellv.reason }, cellv.reason,
-          o && o.state !== "cannot" ? el("span", { class: "beside", text: (M.lead === "excel" ? "rerun: " : "shortcut: ") + shortReturn(o, cfg.return) }) : null);
-        var t = returnText(cellv, cfg.return), tone = cellv.state !== "rate" ? "loss" : cellv.rate >= target ? "hit" : cellv.rate >= 0 ? "under" : "loss";
-        // the other method shows beside the cell wherever the two differ: two rates apart, a rate against none, or two losses apart
-        var differs = returnsDiffer(cellv, o, cfg.show_both_when);
-        return el("td", { class: "gcell " + tone + (i === 2 && j === 2 ? " mid" : ""), "data-g": which + "-" + view + "-" + i + "-" + j }, t.text,
-          differs ? el("span", { class: "beside", text: (M.lead === "excel" ? "rerun: " : "shortcut: ") + shortReturn(o, cfg.return) }) : null);
-      }));
     });
-    return el("div", null, el("h4", { text: title }), el("table", { class: "grid" }, el("thead", null, head), el("tbody", null, rows)));
+    ctx.state.pfLines = out;
+    return out;
   }
-
-  // ---------------------------------------------------------------- the five inputs
-  function inputBox(ctx, d, t) {
-    var st = ctx.state, raw = st.raw && st.raw[d.key], says = st.bad && st.bad[d.key];
-    var box = el("input", { id: "in-" + d.key, "data-f": "in-" + d.key, type: "text", inputmode: "decimal", autocomplete: "off", class: (d.need ? "need" : "") + (says ? " bad" : ""), "aria-invalid": says ? "true" : null, value: raw !== undefined && raw !== null ? raw : d.show(t[d.key]),
-      oninput: function (e) {
-        var r = d.read(e.target.value);
-        st.raw = Object.assign({}, st.raw); st.raw[d.key] = e.target.value;
-        st.bad = Object.assign({}, st.bad); if (r.ok) { delete st.bad[d.key]; setInput(ctx, d.key, r.v); } else st.bad[d.key] = r.why;
-        ctx.render();
-      },
-      /* leaving the box tidies it where it stands. Drawing the page again here would swap the button under the pointer, and the click that took the focus away would be lost */
-      onblur: function (e) { if (st.raw && !(st.bad && st.bad[d.key])) { delete st.raw[d.key]; e.target.value = d.show(typedNow(ctx)[d.key]); } } });
-    return el("div", { class: "inp" + (says ? " bad" : "") }, el("label", { for: "in-" + d.key, text: d.label }), box, el("div", { class: "sm mut", id: "says-" + d.key, role: says ? "alert" : null }, says || d.sub));
+  /** The months a line's cost sits in, first and last. */
+  function monthsAt(ctx, group, r) {
+    var model = ctx.data.proforma.model, m = model.months, own = { predev: [0, m.construction_start - 1], hard: [m.construction_start, m.construction_end], soft: [m.construction_start, m.construction_end] }[group];
+    return own ? P.monthsOf(model, group, r.row ? r.row.budget : r.b) || own : null;
   }
-  function readNumber(text, low, high, what, make, unit) {
-    var n = String(text).replace(/[$,%\s]/g, ""), v = Number(n);
-    if (n === "" || !/^-?(\d+\.?\d*|\.\d+)$/.test(n)) return { ok: false, why: "Type a number for " + what + "." };
-    v = make(v);
-    if (v < low - 1e-9 || v > high + 1e-9) return { ok: false, why: upper(what) + " has to be from " + unit(low) + " to " + unit(high) + "." };
-    return { ok: true, v: v };
+  /** What an option expects each line to cost, in dollars, never under what is paid on it. raised: the lines held at paid, with what the option says. */
+  function expected(ctx, x) {
+    var eac = {}, raised = {}, saved = x.eac || {};
+    costLines(ctx).forEach(function (l) { var v = saved[l.id]; if (v === undefined) return; if (v * 100 < l.paid - 0.5) { raised[l.id] = v; v = l.paid / 100; } eac[l.id] = v; });
+    return { eac: eac, raised: raised };
   }
-  function upper(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
-  function profitAt(ctx, t, kase) { var pf = ctx.data.proforma, r = runAll(ctx, t).rows[kase || "base"][pf.lead]; return r.missing ? null : r.at_cost.owner_profit; }
-  function inputsCard(ctx, t) {
-    var D = ctx.data, pf = D.proforma, cfg = pf.rules, I = D.insight, house = I && I.house, sf = house && house.finished_sf, per = T.perSf(ctx) && sf, B = cfg.boxes || { hard: { min: 10000, max: 100000000 }, months: { min: 0, max: 12 }, buyer: { min: 0, max: 0.1 }, rate: { min: 0, max: 0.25 } };
-    var start = startsAt(pf), buyer = buyerOf(pf), comps = pf.comps, now = profitAt(ctx, t);
-    function money(v) { return "$" + C.dollars(Math.round(v) * 100); }
-    function perSf(total) { return "$" + L.perSf(total, sf).toFixed(2) + " per finished SF"; }
-    function step(change) { var v; if (now === null) return null; v = profitAt(ctx, Object.assign({}, t, change)); return v === null ? null : v - now; }
-    var month = t.months < B.months.max ? step({ months: t.months + 1 }) : null, point = step({ buyer: t.buyer + 0.01 }), share = t.hard / start.hard - 1, late = Math.min(B.months.max, P.monthsLater(D.schedule.newest.finish, pf.construction_end));
-    var fields = [
-      { key: "price", label: "Sale price", show: function (v) { return per ? L.perSf(v / 100, sf).toFixed(2) : C.dollars(v); },
-        read: function (x) { return per ? readNumber(x, cfg.price_box.min * 100, cfg.price_box.max * 100, "the sale price", function (v) { return L.fromSf(v, sf) * 100; }, function (v) { return U.usdPlain(v) + " in all"; }) : (function () { var r = P.checkPrice(x, cfg); return r.ok ? { ok: true, v: Math.round(r.price * 100) } : { ok: false, why: r.why }; })(); },
-        sub: [sf ? (per ? U.usdPlain(t.price) + " total" : perSf(t.price / 100)) : null, comps ? (sf ? ". " : "") + "Comps " + U.usdPlain(comps.low) + " to " + U.usdPlain(comps.high) + ", " + (comps.middle_name || "middle") + " " + U.usdPlain(comps.middle) + (comps.midpoint ? " (the midpoint)" : "") : null] },
-      { key: "hard", label: "Hard cost", show: function (v) { return per ? L.perSf(v, sf).toFixed(2) : C.dollars(Math.round(v * 100)); },
-        read: function (x) { return readNumber(x, B.hard.min, B.hard.max, "hard cost", function (v) { var n = per ? L.fromSf(v, sf) : v; return Math.abs(n - start.hard) < 0.5 || (per && L.perSf(start.hard, sf) === v) ? start.hard : n; }, money); },
-        sub: [Math.abs(share) < 1e-7 ? "The budget" : (share > 0 ? "+" : "") + C.percent(share, 1) + " against the budget", sf ? ", " + (per ? money(t.hard) + " total" : perSf(t.hard)) : null] },
-      { key: "months", label: "Months after " + C.usDate(pf.sale_date), show: String, read: function (x) { var r = readNumber(x, B.months.min, B.months.max, "the months", function (v) { return v; }, String); return r.ok && r.v !== Math.round(r.v) ? { ok: false, why: "Type whole months." } : r; },
-        sub: [month === null ? "Whole months, up to " + B.months.max + ". " : ["The next month costs you ", usd(-month), " of profit. "], late > 0 && late !== t.months ? ["The newest schedule finishes " + U.days(late, "month", "months") + " after the money plan's construction end. ", U.button("Use that", function () { setInput(ctx, "months", late); ctx.state.raw = {}; ctx.render(); }, "link", "Move the listing and the sale by the same months")] : null, t.months ? "The listing moves with the sale." : null] },
-      buyer ? { key: "buyer", need: buyer.est, label: "Buyer's agent fee", show: function (v) { return +(v * 100).toFixed(3) + "%"; }, read: function (x) { return readNumber(x, B.buyer.min, B.buyer.max, "the fee", function (v) { return Math.abs(v / 100 - start.buyer) < 1e-9 ? start.buyer : v / 100; }, function (v) { return v * 100 + "%"; }); },
-        sub: [buyer.est ? U.tag({ kind: "estimate", est: [{ t: "Buyer's agent fee", v: null }] }) : null, " " + U.usdPlain(Math.round(t.price * t.buyer)) + ". Your call when you list.", point === null ? null : [" One more point costs you ", usd(-point)]] } : null,
-      { key: "rate", need: pf.rate_placeholder, label: "Loan rate", show: function (v) { return (v * 100).toFixed(2) + "%"; }, read: function (x) { return readNumber(x, B.rate.min, B.rate.max, "the rate", function (v) { return Math.abs(v / 100 - start.rate) < 1e-9 ? start.rate : v / 100; }, function (v) { return v * 100 + "%"; }); },
-        sub: [pf.rate_placeholder ? U.tag({ kind: "estimate", est: [{ t: "The loan rate, until the note or a statement gives it", v: null }] }) : null, " ", pf.rate_note || ""] }].filter(Boolean);
-    var on = changed(ctx), bad = Object.keys(ctx.state.bad || {}).length > 0, s2 = pf.staging, names = { price: "price", hard: "hard cost", months: "months", buyer: "agent fee", rate: "loan rate" };
-    return U.box("inputs", { title: "Change these", cls: "inputs", corner: sf ? T.perToggle(ctx) : null },
-      fields.map(function (d) { return inputBox(ctx, d, t); }),
-      on.length || bad ? el("div", { class: "typedbar" }, el("span", { class: "sm", id: "typed-says", text: bad ? "Reset puts every box back to its starting number." : "Changed: " + on.map(function (k) { return names[k]; }).join(", ") + ". Only this tab moves." + (on.indexOf("price") !== -1 ? " The price also shows on Overview." : "") }), U.button("Reset", function () { ctx.state.bad = {}; resetAll(ctx); }, "btn small")) : null,
-      U.fold("settled", "Already settled", function () { return U.facts([
-        house ? ["Houses and size", C.plural(house.units, "house", "houses") + ", " + C.dollars(sf * 100) + " finished SF", house.finished_sf_source, C.dollars(house.gross_sf * 100) + " gross"] : null].concat((pf.sale_costs || []).filter(function (c) { return c.key !== "buyer_commission"; }).map(function (c) {
-          return [c.label, [C.percent(c.pct, 1) + ", " + U.usdPlain(Math.round(t.price * c.pct)), c.est ? U.estMark(c.note) : null], c.note, c.est ? null : c.note]; })).concat([
-        ["Staging", s2.pick === "left_out" ? "Left out until quoted" : [U.usdPlain(s2.amount), s2.placeholder ? U.estMark(s2.note, "placeholder") : null], s2.note],
-        ["Loan", usd(D.loan.amount)], ["Profit split", "You " + C.percent(pf.settings.owner_share, 0) + ", " + ctx.N.partner + " " + C.percent(1 - pf.settings.owner_share, 0)]])); }));
-  }
-
-  // ---------------------------------------------------------------- results
-  function comingOf(r) { return P.equityOf(r, 0).more; }
-  function rateText(ret, cfg) {
-    if (!ret) return { text: MISS };
-    if (ret.state === "rate") return { text: C.percent(ret.rate, 1), cls: ret.rate < 0 ? "badt" : "", v: ret.rate };
-    return { text: ret.state === "lost" ? "Money lost" : "None", cls: "badt", title: U.plain(returnText(ret, cfg.return).text), v: null };
-  }
-  function resultsCard(ctx, M) {
-    var D = ctx.data, pf = D.proforma, cfg = pf.rules, I = D.insight, E = I && I.equity, both = cfg.show_both_when, sf = I && I.house && I.house.finished_sf, per = T.perSf(ctx) && sf, t = M.typed;
-    var cols = ["base", "downside"], R = cols.map(function (k) { return M.at.rows[k][M.lead]; }), O = cols.map(function (k) { return M.at.rows[k][M.other]; });
-    var low = E ? runAll(ctx, Object.assign({}, t, { hard: t.hard - E.allowance_left / 100 })).rows : null;
-    function cell(i, key, get) {
-      var r = R[i], o = O[i];
-      if (r.missing) return el("td", { class: "num missing", title: r.missing, "data-k": key + "-" + cols[i], text: MISS });
-      var x = get(r, i);
-      return el("td", { class: "num " + (x.cls || ""), title: x.title || null, "data-k": key + "-" + cols[i] }, x.text);
+  /** One option worked out for one case. Plain numbers at any price are the same run the builder publishes, and show the published figures at a listed price. */
+  function work(ctx, x, which, rule) {
+    var D = ctx.data, pf = D.proforma, cfg = pf.rules, pub = published(ctx), t = Object.assign({}, pub, x), lines = costLines(ctx), e = expected(ctx, x), eac = e.eac, adds = { hard: 0, soft: 0, other: 0, lines: [] }, base = 0, now = 0;
+    var shock = which === "base" ? {} : { price: t[which[0] + "_price"], hard: t[which[0] + "_hard"], months: t[which[0] + "_months"] }, r;
+    lines.forEach(function (l) { if (eac[l.id] === undefined) return; var v = eac[l.id] - l.v / 100, own = l.g === "hard" || l.g === "soft"; adds[own ? l.g : "other"] += v; if (own) adds.lines.push({ g: l.g, v: v, first: l.at[0], last: l.at[1] }); });
+    (pf.sale_costs || []).forEach(function (c) { base += c.pct; now += t["pct_" + c.key]; });
+    var same = Object.keys(x).every(function (k) { return k === "price" || k === "per" || k.slice(0, 2) === "d_" || k.slice(0, 2) === "u_" || (k === "eac" && !Object.keys(eac).length); });
+    var plain = same && which !== "upside" && (which === "base" || (t.d_price === pub.d_price && t.d_hard === pub.d_hard && t.d_months === pub.d_months));
+    if (plain) r = runAll(ctx, Object.assign(startsAt(pf), { price: t.price })).rows[which][rule || pf.lead];
+    else {
+      var pct = Math.abs(now - base) < 1e-12 ? pf.settings.cost_of_sale_pct : pf.settings.cost_of_sale_pct - base + now;
+      var w = P.optionCase(pf.model, pf.settings, { price: t.price / 100, rate: t.rate, sale_pct: pct, staging: pf.staging.pick === "llc" ? t.staging : pf.settings.fixed_cost_of_sale, land: t.land, months: t.months, adds: adds }, shock);
+      try { r = P.results(w.model, w.settings, w.kase, rule || pf.lead, cfg); } catch (e) { if (!e.caseError) throw e; r = { missing: e.message }; }
     }
-    function row(label, key, get, cls) { return el("tr", { class: cls || null, "data-row": key }, el("td", null, label), cell(0, key, get), cell(1, key, get)); }
-    /** The same profit with interest worked the other way, where the two are far enough apart to show. */
-    function otherWay() {
-      if (R.concat(O).some(function (r) { return !r || r.missing; }) || !R.some(function (r, i) { return Math.abs(r.at_cost.owner_profit - O[i].at_cost.owner_profit) > both.dollars * 100; })) return null;
-      return el("p", { class: "sm mut", id: "other-way" }, M.lead === "excel" ? "With interest worked out every month from the loan balance instead of " + ctx.N.workbook + "'s shortcut, your profit reads " : "With " + ctx.N.workbook + "'s shortcut on interest, your profit reads ", usd(O[0].at_cost.owner_profit), " and ", usd(O[1].at_cost.owner_profit), ". Every figure both ways is in the detail at the bottom.");
+    return { r: r, t: t, eac: eac, raised: e.raised, adds: adds, pct: now, shock: shock };
+  }
+
+  // ---------------------------------------------------------------- results and financing as rows, in dollars
+  function money(v) { return U.usdPlain(Math.round(v) * 100); }
+  function rows(ctx, W, view, short, many) {
+    var D = ctx.data, pf = D.proforma, r = W.r, t = W.t, x = r[view], w = wholeParts(r), E = D.insight && D.insight.equity, gross = U.wholeCents(r.sale_price), profit = w.profit[view], owner = w.owner[view], land = view === "at_market" ? U.wholeCents(Math.round(t.land * 100)) : 0;
+    var cost = U.wholeCents(r.project_cost), sale = gross - cost - land - profit, sf = sizeOf(ctx);
+    function m(key, label, cents, real, more) { return Object.assign({ key: key, label: label, kind: "money", v: cents / 100, real: (real === undefined ? cents : real) / 100 }, more || {}); }
+    return [
+      m("gross", "Gross sales", gross, r.sale_price), m("sale_costs", "Sale costs", -sale, -(r.sale_price - r.project_cost - r.at_cost.profit), { cost: true }), m("total", "Total project cost", -cost, -r.project_cost, { cost: true }), land ? m("land", "Land value", -land, undefined, { cost: true }) : null,
+      m("project", "Project profit", profit, x.profit, { strong: true }), { key: "margin", label: "Margin on cost", kind: "percent", v: x.margin },
+      short ? null : { key: "on_sales", label: "Margin on sales", kind: "percent", v: x.profit / r.sale_price },
+      m("partner", ctx.N.partner + "'s share", w.partner, r.partner_profit), r.owner_alone ? m("alone", "Yours alone", -w.alone, -r.owner_alone, { cost: true }) : null,
+      m("profit", "Your profit", owner, x.owner_profit, { strong: true }), view === "at_cost" ? m("profit_land", "Your profit, land at " + (many ? "its value" : money(t.land)), owner - U.wholeCents(Math.round(t.land * 100)), x.owner_profit - t.land * 100) : null,
+      { key: "irr", label: "Your IRR", kind: "irr", v: x.owner_return, strong: true }, { key: "multiple", label: "Equity multiple", kind: "times", v: x.owner_return.multiple },
+      E ? m("equity", "Equity required", U.wholeCents(E.left_in + r.calls_owner + r.closing_owner), E.left_in + r.calls_owner + r.closing_owner) : null,
+      short ? null : m("npv", "NPV at " + C.percent(pf.model.discount.owner, 0), U.wholeCents(x.owner_value_today), x.owner_value_today),
+      short ? null : { key: "unlevered_irr", label: "Project IRR, unlevered", kind: "irr", v: x.project_return },
+      m("even", "Break-even price", U.wholeCents(x.break_even), x.break_even, { title: sf ? "$" + (x.break_even / 100 / sf).toFixed(2) + " per SF." : null })
+    ].filter(Boolean);
+  }
+  /** The four cost groups in whole dollars that add up to the total cost. */
+  function groupRows(ctx, W) {
+    var pf = ctx.data.proforma, eac = W.eac, sums = { predev: 0, hard: 0, soft: W.t.months * pf.model.holding_month * 100 };
+    costLines(ctx).forEach(function (l) { if (sums[l.g] !== undefined) sums[l.g] += eac[l.id] === undefined ? l.v : eac[l.id] * 100; });
+    var cents = [sums.predev, sums.hard, sums.soft, W.r.interest + Math.round(pf.model.loan.fee * 100)], part = L.parts(cents, L.whole(W.r.project_cost));
+    return [["predev", "Pre-development"], ["hard", "Hard costs"], ["soft", "Soft costs"], ["financing", "Financing"]].map(function (g, i) { return { key: "g_" + g[0], label: g[1], kind: "money", v: part[i], real: cents[i] / 100 }; });
+  }
+  function financeRows(ctx, W) {
+    var D = ctx.data, pf = D.proforma, r = W.r, t = W.t, loan = pf.model.loan, I = D.insight || {}, B = I.bank || {}, E = I.equity, amount = loan.amount * 100, fee = Math.round(loan.fee * 100), over = r.interest - pf.interest_reserve, fin = L.parts([fee, r.interest], groupRows(ctx, W)[3].v);
+    function m(key, label, cents, more) { return Object.assign({ key: key, label: label, kind: "money", v: U.wholeCents(cents) / 100, real: cents / 100 }, more || {}); }
+    function month(i) { return C.monthName(pf.model.dates[i]); }
+    return [
+      m("loan", "Loan amount", amount, { strong: true }), m("drawn", "Drawn to date", D.loan.balance), m("left", "Left to draw", D.loan.left_to_draw),
+      B.finished_value ? { key: "ltv", label: "Loan to value", sub: "appraised at " + U.usdPlain(B.finished_value), kind: "percent", v: amount / B.finished_value, title: B.finished_value_source || null } : null,
+      { key: "ltp", label: "Loan to sale price", kind: "percent", v: amount / r.sale_price }, D.loan.bank_budget ? { key: "ltc", label: "Loan to cost", sub: "bank budget, land included", kind: "percent", v: amount / D.loan.bank_budget } : null,
+      { key: "rate", label: "Interest rate", kind: "percent", v: t.rate, digits: 2 }, { key: "interest", label: "Interest", kind: "money", v: fin[1], real: r.interest / 100 },
+      m("reserve", "Interest reserve", pf.interest_reserve, { sub: U.usdPlain(Math.abs(U.wholeCents(over))) + (over > 0 ? " short" : " left") }), { key: "fee", label: "Loan fees", kind: "money", v: fin[0], real: fee / 100 }, { key: "fin", label: "Total financing cost", kind: "money", v: fin[0] + fin[1], real: (fee + r.interest) / 100, strong: true },
+      E ? m("left_in", "Equity in at loan closing", E.left_in, { sub: "land at cost" }) : null,
+      m("calls", "Cash calls before the sale", r.calls, { strong: true, sub: r.calls ? "you " + U.usdPlain(U.wholeCents(r.calls_owner)) : null }),
+      { key: "first_call", label: "First cash call", kind: "text", v: r.first_call_month === null || r.first_call_month === undefined ? "none" : month(r.first_call_month) },
+      m("closing", "Cash needed at closing", r.closing), { key: "paid", label: "Loan paid off", kind: "text", v: month(r.sale_month) }
+    ].filter(Boolean);
+  }
+  function sizeOf(ctx) { var I = ctx.data.insight; return I && I.house && I.house.finished_sf || 0; }
+
+  // ---------------------------------------------------------------- the inputs
+  function inputs(ctx, O, W, live) {
+    var D = ctx.data, pf = D.proforma, cfg = pf.rules, B = cfg.boxes || { months: { min: 0, max: 12 }, rate: { min: 0, max: 0.25, least: 0.01 } }, model = pf.model, x = O.now.inputs, pub = published(ctx), t = W.t, r = W.r, ok = !r.missing, sf = sizeOf(ctx), house = D.insight && D.insight.house, comps = pf.comps, per = x.per || {};
+    var lines = costLines(ctx), eac = W.eac, dates = model.dates, fee = Math.round(model.loan.fee * 100), price = t.price / 100;
+    function put(change) { var q = clone(optionOf(ctx).now.inputs); change(q); O.write(q); }
+    function setKey(key, v) { put(function (q) { if (v === "" || Math.abs(v - pub[key]) < 1e-9) delete q[key]; else q[key] = v; }); }
+    function setPer(id, basis) { ["", "-x"].forEach(function () { if (ctx.state.raw) { delete ctx.state.raw[id]; delete ctx.state.bad[id]; } }); put(function (q) { q.per = Object.assign({}, q.per); if (basis === "total") delete q.per[id]; else q.per[id] = basis; if (!Object.keys(q.per).length) delete q.per; }); ctx.render(); }
+    function range(low, high, show, least) { return function (v) { if (v === "") return null; if (v < low - 1e-9 || v > high + 1e-9) return "From " + show(low) + " to " + show(high) + "."; return least ? C.typedAsShare(v, least) : null; }; }
+    function pct(v) { return +(v * 100).toFixed(3) + "%"; }
+    function mon(i) { return C.monthName(dates[i]).replace(/^(\w{3})\w* /, "$1 "); }
+    /** Money typed in total or per square foot. get and set are in dollars. */
+    function amount(id, v, set, low, high) { var sfOn = per[id] === "sf" && sf; return { id: id, kind: "money", v: sfOn ? +(v / sf).toFixed(2) : +v.toFixed(2), per: sfOn ? "sf" : "total", pers: sf ? ["total", "sf"] : ["total"], setPer: function (k) { setPer(id, k); },
+      wrong: function (n) { if (n === "") return null; n = sfOn ? n * sf : n; return n < low - 0.005 ? low > 0 ? U.usdPlain(Math.round(low * 100)) + " is already paid." : "Zero or more." : n > high ? "Too large." : null; }, set: function (n) { set(n === "" ? "" : sfOn ? Math.round(n * sf * 100) / 100 : n); } }; }
+    /* the whole dollars of every group and line add up to the total cost as shown */
+    var after = Math.round(t.months * model.holding_month * 100), groups = { predev: [], hard: [], soft: [] }, typed = {};
+    lines.forEach(function (l) { if (!groups[l.g]) return; typed[l.id] = eac[l.id] === undefined ? l.v : Math.round(eac[l.id] * 100); groups[l.g].push(l); });
+    var cents = ["predev", "hard", "soft"].map(function (g) { return groups[g].reduce(function (a, l) { return a + typed[l.id]; }, g === "soft" ? after : 0); }).concat([ok ? r.interest + fee : fee]);
+    var total = ok ? r.project_cost : cents.reduce(function (a, b) { return a + b; }, 0), whole = L.parts(cents, L.whole(total));
+    function group(key, label, i) {
+      var held = key === "soft" && after ? [after] : [], part = L.parts(groups[key].map(function (l) { return typed[l.id]; }).concat(held), whole[i]), months = [model.months.construction_end + 1, model.sale.month + t.months];
+      return { key: key, label: label, cost: true, whole: whole[i], total: cents[i] / 100, share: cents[i] / total, lines: groups[key].map(function (l, k) {
+        var span = l.at;
+        return Object.assign(amount("l-" + l.id, typed[l.id] / 100, function (v) { put(function (q) { q.eac = Object.assign({}, q.eac); if (v === "" || Math.abs(v * 100 - l.v) < 0.5) delete q.eac[l.id]; else q.eac[l.id] = v; if (!Object.keys(q.eac).length) delete q.eac; }); }, l.paid / 100, 1e8), {
+          name: l.name, label: l.name, tag: W.raised[l.id] !== undefined ? el("span", { class: "nmark on warn", title: "This option had " + U.usdPlain(Math.round(W.raised[l.id] * 100)) + ". " + U.usdPlain(l.paid) + " is already paid.", text: "at paid" }) : eac[l.id] !== undefined ? el("span", { class: "nmark on", title: "Expected cost " + U.exact(l.v) + ".", text: "edited" }) : null, whole: part[k], total: typed[l.id] / 100, start: mon(span[0]), end: mon(span[1]), curve: key === "hard" ? "s" : "line", at: span, bar: true });
+      }).concat(held.map(function () { return { id: "l-held", name: "Holding, added months", total: after / 100, whole: part[part.length - 1], start: mon(model.sale.month + 1), end: mon(months[1]), at: [model.sale.month + 1, months[1]], bar: true }; })) };
     }
-    function money(v, shown) { var s = shown === undefined ? v : shown; return { text: U.usdOf(s, v), cls: s < 0 ? "badt" : "", v: v }; }
-    function priceText(v) { return { text: per ? "$" + L.perSf(v / 100, sf).toFixed(2) + " per SF" : usd(v), v: v, title: per ? U.exact(v) : null }; }
-    function both2(view) {
-      return [row("Your profit", "profit-" + view, function (r) { return money(r[view].owner_profit, wholeParts(r).owner[view]); }, view === "at_cost" ? "first" : "strong"),
-        view === "at_cost" && E ? [row([el("b", { text: "Equity required from you, in all" })], "equity", function (r) { return money(E.left_in + comingOf(r), parts(r).total); }, "strong"),
-          row([el("span", { class: "in1", text: "Left in when the loan closed" }), " ", U.tagFor("left_in")], "left-in", function (r) { return money(E.left_in, parts(r).left); }, "kid"),
-          row(el("span", { class: "in1", text: E.allowance_left ? "Still to come, if all of the " + U.usdPlain(E.allowance_left) + " allowance left is spent" : "Still to come" }), "coming", function (r) { return money(comingOf(r), parts(r).more); }, "kid"),
-          E.allowance_left ? row(el("span", { class: "in1", text: "Still to come, if none of it is" }), "coming-none", function (r, i) { var x = low[cols[i]][M.lead]; return x.missing ? { text: "not worked out", title: x.missing } : money(comingOf(x)); }, "kid") : null] : null,
-        view === "at_cost" && !E ? row("Your cash calls and cash at closing", "coming", function (r) { return money(comingOf(r)); }) : null,
-        row("Return a year (IRR)", "irr-" + view, function (r) { var x = rateText(r[view].owner_return, cfg); x.kind = "rate"; return x; }),
-        row("Money back per dollar in", "multiple-" + view, function (r) { return { text: multipleText(r[view].owner_return) || MISS, v: r[view].owner_return.multiple, kind: "rate" }; }),
-        row("Break-even price", "even-" + view, function (r) { return priceText(r[view].break_even); }),
-        view === "at_cost" ? [row("Project margin on cost", "margin", function (r) { return { text: C.percent(r.at_cost.margin, 1), cls: r.at_cost.margin < 0 ? "badt" : "", v: r.at_cost.margin, kind: "rate" }; }),
-          row(["Interest", el("span", { class: "sm mut", text: " against a " + U.usdPlain(pf.interest_reserve) + " reserve" })], "interest", function (r) { return { text: usd(r.interest), cls: r.interest > pf.interest_reserve ? "badt" : "", v: r.interest }; })] : null];
-    }
-    function parts(r) { var total = L.whole(E.left_in + comingOf(r)), left = L.whole(E.left_in); return { total: total * 100, left: left * 100, more: (total - left) * 100 }; }
-    var down = cfg.cases.filter(function (c) { return c.key === "downside"; })[0], n = I && I.interest, p = D.previous, was = p && p.headline.sale && M.at.isList ? ((p.headline.sale[String(M.price.cents)] || {}).base || {}).at_cost : undefined;
-    var miss = cols.map(function (k, i) { return R[i].missing ? (k === "base" ? "Base: " : "Downside: ") + R[i].missing + "." : null; }).filter(Boolean);
-    return U.box("results", { title: "Results at " + U.usdPlain(M.price.cents), tag: U.tagFor("profit"), corner: was !== undefined && was !== null && !R[0].missing ? U.was(R[0].at_cost.owner_profit, was, p.as_of, "money") : null },
-      miss.length ? el("p", { class: "note bad", id: "case-problems", text: "No result. " + miss.join(" ") }) : null,
-      el("table", { class: "results2", id: "pf-results" }, el("thead", null, el("tr", null, th(""), th("Base", true), th("Downside", true))), el("tbody", null, both2("at_cost"),
-        el("tr", { class: "section" }, el("td", { colspan: "3", text: "The same, counting your land at " + U.usdPlain(pf.land.value) })), both2("at_market"))),
-      el("p", { class: "sm mut", text: "Downside: price " + Math.round(down.price_change * 100) + "%, hard cost +" + Math.round(down.hard_change * 100) + "%, " + down.months + " more months, all at once." }), otherWay(),
-      E ? el("p", { class: "sm mut", id: "equity-note" }, U.tabLink(null, "proforma", "hidden"), "Your records have you at ", usd(E.in_today), " in today", E.more_today ? [", ", usd(Math.abs(E.more_today)), E.more_today > 0 ? " more" : " less", " than what you left in when the loan closed"] : null, ".", E.owed_by_bank ? [" The bank still owes you ", usd(E.owed_by_bank), E.owed_not_confirmed ? [", ", usd(E.owed_not_confirmed), " of it not confirmed"] : null, "."] : null) : null,
-      n ? el("p", { class: "sm mut", id: "interest-note" }, "Interest charged so far is ", usd(n.charged), n.expected_by ? [". " + upper(ctx.N.workbook) + " expected ", usd(n.expected_by.v), " by " + C.usDate(n.expected_by.date)] : null, n.expected_this_month ? [" and ", usd(n.expected_this_month.v), " by " + C.usDate(n.expected_this_month.date)] : null, ".") : null);
+    function share(key, label, note, est) { return { id: "l-" + key, name: label, label: label, kind: "percent", v: t[key], per: "pct", pers: ["pct"], perText: "% of sale price", note: note ? (est ? "Estimate. " : "Agreed. ") + note : null, whole: Math.round(price * t[key]), total: price * t[key], share: false,
+      wrong: range(0, 0.1, pct, 0.001), set: function (v) { setKey(key, v); }, start: mon(r.sale_month || model.sale.month), end: mon(r.sale_month || model.sale.month), curveText: "At closing", at: [r.sale_month || model.sale.month, r.sale_month || model.sale.month], bar: true }; }
+    var sale = (pf.sale_costs || []).map(function (c) { return share("pct_" + c.key, c.label, c.note, c.est); }), listing = model.months.listing + t.months;
+    if (pf.staging.pick === "llc") sale.push(Object.assign(amount("l-staging", t.staging, function (v) { setKey("staging", v); }, 0, 1e6), { name: "Staging", label: "Staging", note: pf.staging.placeholder ? "Estimate. " + pf.staging.note : pf.staging.note, whole: Math.round(t.staging), total: t.staging, share: false, start: mon(listing), end: mon(listing), curveText: "At listing", at: [listing, listing], bar: true }));
+    /* sale costs take the odd dollar of rounding, here and in Returns, so gross sales less both costs is the profit shown */
+    var saleTotal = sale.reduce(function (a, l) { return a + l.total; }, 0), saleWhole = ok ? (U.wholeCents(r.sale_price) - U.wholeCents(r.project_cost) - wholeParts(r).profit.at_cost) / 100 : Math.round(saleTotal), saleParts = L.parts(sale.map(function (l) { return Math.round(l.total * 100); }), saleWhole); sale.forEach(function (l, i) { l.whole = saleParts[i]; });
+    var priceField = Object.assign(amount("f-price", price, function (v) { setKey("price", v === "" ? "" : Math.round(v * 100)); }, cfg.price_box.min, cfg.price_box.max), { label: "Sale price",
+      says: [sf ? per["f-price"] === "sf" ? money(price) : "$" + (price / sf).toFixed(2) + "/SF" : null, comps ? (sf ? ". " : "") + "Comps $" + C.compact(comps.low, 2) + " to $" + C.compact(comps.high, 2) : null] });
+    priceField.wrong = function (v) { if (v === "") return null; var n = priceField.per === "sf" ? v * sf : v; return n < cfg.price_box.min || n > cfg.price_box.max ? "From " + money(cfg.price_box.min) + " to " + money(cfg.price_box.max) + "." : null; };
+    var late = D.schedule && D.schedule.newest ? Math.min(B.months.max, P.monthsLater(D.schedule.newest.finish, pf.construction_end)) : 0;
+    var fin = ok ? L.parts([fee, r.interest], whole[3]) : [L.whole(fee), 0], lastMonth = r.sale_month || model.sale.month + t.months;
+    var out = [
+      { key: "product", label: "Product", open: true, says: house ? C.plural(house.units, "unit", "units") + ", " + C.dollars(sf * 100) + " SF" : "", fields: [] },
+      { key: "revenue", label: "Revenue", open: true, says: money(price) + " gross", fields: [priceField] },
+      { key: "land", label: "Land", says: money(t.land) + " value, not in cost", fields: [Object.assign(amount("f-land", t.land, function (v) { setKey("land", v); }, 0, 1e8), { label: "Land value", note: pf.land.note })] },
+      group("predev", "Pre-development", 0), group("hard", "Hard costs", 1), group("soft", "Soft costs", 2),
+      { key: "financing", label: "Financing", cost: true, whole: ok ? whole[3] : null, total: cents[3] / 100, share: cents[3] / total, fields: [{ id: "f-rate", label: "Interest rate", kind: "percent", v: t.rate, unit: "a year", note: pf.rate_placeholder ? "Placeholder. " + (pf.rate_note || "") : null, wrong: range(B.rate.min, B.rate.max, pct, B.rate.least), set: function (v) { setKey("rate", v); } }],
+        lines: [{ id: "l-fee", name: "Loan fees", total: fee / 100, whole: fin[0], start: mon(model.loan.start_month), end: mon(model.loan.start_month), at: [model.loan.start_month, model.loan.start_month], curveText: "At loan closing", bar: true }, { id: "l-interest", name: "Interest", total: ok ? r.interest / 100 : 0, whole: ok ? fin[1] : null, start: mon(model.loan.start_month), end: mon(lastMonth), at: [model.loan.start_month, lastMonth], curveText: "On the balance", bar: true }] },
+      { sum: true, key: "cost", label: "Total project cost", whole: ok ? L.whole(total) : null, total: total / 100, share: 1 },
+      { key: "sale", label: "Sale costs", cost: true, whole: saleWhole, total: saleTotal, lines: sale },
+      { key: "timing", label: "Timing", says: "closing " + mon(lastMonth), fields: [{ id: "f-months", label: "Months after " + mon(model.sale.month), kind: "number", v: t.months, unit: "months", wrong: function (v) { return v === "" ? null : v < B.months.min || v > B.months.max ? "From " + B.months.min + " to " + B.months.max + "." : Math.floor(v) !== v ? "Whole months only." : null; }, set: function (v) { setKey("months", v); },
+        says: late > 0 && late !== t.months ? [U.button("Use the schedule, +" + late, function () { clearRaw(ctx, "f-months"); setKey("months", late); ctx.render(); }, "link", "The newest schedule finishes " + U.days(late, "month", "months") + " after the money plan's construction end.")] : "Listing moves with it" }] }
+    ];
+    if (!sf) out.shift(); else out[0].fields = null;
+    return V.inputs(ctx, { sf: sf, cost: total / 100, live: live, timing: { last: lastMonth }, groups: out });
+  }
+  function clearRaw(ctx, id) { if (ctx.state.raw) { delete ctx.state.raw[id]; delete ctx.state.bad[id]; } }
+
+  // ---------------------------------------------------------------- cash by month
+  function cash(ctx, W) {
+    var pf = ctx.data.proforma, r = W.r, raw = r.raw, n = r.sale_month + 1, by = raw.by, f = raw.flows, out = [], cost = [], model = pf.model;
+    function cut(a) { return a.slice(0, n); }
+    function add(key, label, list, more) { out.push(Object.assign({ key: key, label: label, by: list }, more || {})); return list; }
+    function plus(lists) { return lists[0].map(function (v, i) { return lists.reduce(function (a, l) { return a + l[i]; }, 0); }); }
+    function one(at, v) { return cut(model.dates.map(function (d, i) { return i === at ? v : 0; })); }
+    /* the rows come to the groups of the inputs table. What a group is expected to cost over the plan lands in the current month, as the run has it */
+    var whole = groupRows(ctx, W), now = pf.settings.now_month, start = model.loan.start_month;
+    ["before", "hard", "soft"].forEach(function (k, i) {
+      var list = cut(by[k]), gap = whole[i].real - list.reduce(function (a, b) { return a + b; }, 0);
+      list[now] += gap; cost.push(add(k, whole[i].label, V.wholeBy(list, whole[i].v)));
+    });
+    var fees = L.parts([Math.round(model.loan.fee * 100), r.interest], whole[3].v);
+    cost.push(add("fee", "Loan fees", one(start, fees[0]))); cost.push(add("interest", "Interest", V.wholeBy(cut(f.interest), fees[1])));
+    var total = add("total", "Total project cost", plus(cost), { strong: true }), need = total;
+    if (by.staging.some(Boolean)) need = plus([total, add("staging", "Staging, paid at listing", V.wholeBy(cut(by.staging)))]);
+    out.push({ head: "Funded by" });
+    var draw = V.wholeBy(cut(f.draws)), call = V.wholeBy(cut(f.calls)), back = one(start, Math.round(model.loan.cash_out)), mine = need.map(function (v, i) { return i < start ? v : 0; });
+    V.fund(plus([need, back]), [mine, draw, call]);
+    add("draw", "Loan draws", draw); add("call", "Cash calls", call); add("equity", "Your cash before the loan", mine);
+    if (model.loan.cash_out) add("back", "Returned to you at loan closing", back.map(function (v) { return -v; }));
+    out.push({ head: "Sale" });
+    var net = one(r.sale_month, Math.round(raw.net_proceeds)), owed = draw.reduce(function (a, b) { return a + b; }, 0), paid = one(r.sale_month, -Math.min(owed, Math.round(raw.net_proceeds + raw.closing)));
+    add("net", "Net sales, before staging", net); add("repaid", "Loan repaid", paid); if (raw.closing > 0.5) add("closing", "Cash to pay off the loan", one(r.sale_month, Math.round(raw.closing)));
+    add("dist", "Distributions", plus([net, paid]).map(function (v, i) { return v + (raw.closing > 0.5 && i === r.sale_month ? Math.round(raw.closing) : 0); }), { strong: true });
+    var bal = 0; add("balance", "Loan balance", draw.map(function (v, i) { bal += v; return i === r.sale_month ? 0 : bal; }), { kind: "end" });
+    add("you", "Your cash flow", V.wholeBy(cut(f.owner)), { strong: true });
+    return V.cash(ctx, { says: "Timing is the money plan's, also for months already paid.", months: cut(model.dates).map(function (d) { return C.monthName(d).slice(0, 3) + " " + d.slice(2, 4); }), rows: out });
   }
 
-  // ---------------------------------------------------------------- the grid
-  var MEASURES = [["profit", "Your profit"], ["cash", "Cash still to come"], ["irr", "Return a year"]];
-  function gridBox(ctx, M) {
-    var pf = ctx.data.proforma, cfg = pf.rules, st = ctx.state, t = M.typed, measure = st.measure || "profit", land = st.land || "at_cost", hard0 = pf.model.totals.hard, sf = ctx.data.insight && ctx.data.insight.house && ctx.data.insight.house.finished_sf, per = T.perSf(ctx) && sf;
-    var S = cfg.sensitivity || { hard: [-0.05, 0, 0.05, 0.1, 0.15] }, down = cfg.cases.filter(function (c) { return c.key === "downside"; })[0], cur = t.hard / hard0 - 1;
-    S.hard.forEach(function (s) { if (Math.abs(s - cur) < 5e-7) cur = s; });          // a cost on one of the steps is that step, so its cell is the one outlined
-    var prices = P.priceAxis(pf.prices.filter(function (x) { return x.list; }).map(function (x) { return x.price / 100; }), t.price / 100, down.price_change), hards = P.hardAxis(S.hard, cur);
-    var vals = hards.map(function (h) { return prices.map(function (p) {
-      var r = runAll(ctx, Object.assign({}, t, { price: P.roundCents(p), hard: h === cur ? t.hard : hard0 * (1 + h) })).rows.base[M.lead];
-      if (r.missing) return { missing: r.missing };
-      if (measure === "profit") return { v: wholeParts(r).owner[land], real: r[land].owner_profit };
-      if (measure === "cash") return { v: comingOf(r), real: comingOf(r) };
-      var x = r[land].owner_return; return { v: x.state === "rate" ? x.rate : -1, text: rateText(x, cfg).text, title: U.plain(returnText(x, cfg.return).text) };
-    }); });
-    var most = 0; vals.forEach(function (r) { r.forEach(function (c) { if (!c.missing) most = Math.max(most, Math.abs(c.v)); }); });
-    function tint(v) { var a = most ? Math.min(1, Math.abs(measure === "irr" ? Math.max(-1, Math.min(1, v)) : v / most)) : 0; return measure === "cash" ? "rgba(244,114,48," + (v ? 0.08 + a * 0.38 : 0).toFixed(3) + ")" : v < 0 ? "rgba(214,58,53," + (0.07 + a * 0.38).toFixed(3) + ")" : "rgba(37,125,224," + (0.07 + a * 0.38).toFixed(3) + ")"; }
-    function near(a, b) { return Math.abs(a - b) < 0.005; }
-    var downPrice = P.roundCents(t.price / 100 * (1 + down.price_change)) / 100, downHard = cur + down.hard_change;
-    return U.box("grid", { title: "Sensitivity: sale price against hard cost", tag: U.tagFor("profit"), corner: U.toggle(MEASURES, measure, function (k) { st.measure = k; ctx.render(); }, "What the grid shows") },
-      el("div", { class: "cardbar" }, U.toggle([["at_cost", "Land at your cost"], ["at_market", "Land at " + U.usdPlain(pf.land.value)]], land, function (k) { st.land = k; ctx.render(); }, "Land view"), measure === "cash" ? el("span", { class: "sm mut", text: "Land does not change cash still to come." }) : null),
-      el("table", { class: "heat", id: "heat" }, el("thead", null, el("tr", null, th("Hard cost"), prices.map(function (p) { return el("th", { "data-price": p, text: per ? "$" + L.perSf(p, sf).toFixed(0) + " per SF" : T.thousands(p) }); }))),
-        el("tbody", null, hards.map(function (h, i) {
-          return el("tr", null, el("th", { "data-hard": h, title: U.usdPlain(Math.round(hard0 * (1 + h) * 100)) }, per ? "$" + L.perSf(hard0 * (1 + h), sf).toFixed(0) + " per SF" : h === 0 ? "Budget" : (h > 0 ? "+" : "") + +(h * 100).toFixed(1) + "%"), prices.map(function (p, j) {
-            var c = vals[i][j], isNow = near(p, t.price / 100) && h === cur, isDown = near(p, downPrice) && Math.abs(h - downHard) < 1e-9;
-            if (c.missing) return el("td", { class: "cannot", title: c.missing, text: "none" });
-            var props = U.clickable("click" + (isNow ? " now" : isDown ? " down" : ""), function () { ctx.state.raw = {}; setInput(ctx, "price", P.roundCents(p)); setInput(ctx, "hard", h === cur ? t.hard : h === 0 ? hard0 : hard0 * (1 + h)); ctx.render(); });
-            props.style = "background:" + tint(c.v); props["data-cell"] = i + "-" + j; props["data-v"] = c.real === undefined ? c.v : c.real; props.title = (c.title || U.exact(c.real)) + (isNow ? ". The inputs on screen." : isDown ? ". The downside's price and cost." : ". Click to put this price and cost in the boxes.");
-            return el("td", props, c.text || (c.v <= -50000 ? "-" : "") + "$" + (Math.abs(c.v) >= 99950000 ? C.compact(Math.abs(c.v), 2) : Math.round(Math.abs(c.v) / 100000) + "K"));
-          }));
-        }))),
-      el("p", { class: "sm mut", text: "Outlined: the inputs on screen" + (hards.some(function (h) { return Math.abs(h - downHard) < 1e-9; }) ? ", and dashed, the downside's price and cost before its " + down.months + " extra months" : "") + "." + (t.months ? " Every cell sells " + U.days(t.months, "month", "months") + " later, as typed." : "") }));
+  /** The workbook works interest by a shortcut. Its rule leads; worked on the loan's balance it is this, for the option on screen,
+   *  wherever the two differ by more than the rules file's dollar or tenth of a point. */
+  function interestTable(ctx) {
+    var pf = ctx.data.proforma, x = optionOf(ctx).now.inputs, lim = pf.rules.show_both_when, out = [];
+    ["base", "downside", "upside"].forEach(function (c) {
+      var a = work(ctx, x, c, "excel").r, b = work(ctx, x, c, "full").r, i, j;
+      if (a.missing || b.missing) return;
+      [["interest", "Interest, " + c, a.interest, b.interest], ["profit", "Your profit, " + c, a.at_cost.owner_profit, b.at_cost.owner_profit]].forEach(function (r) { if (Math.abs(r[2] - r[3]) > lim.dollars * 100) out.push([c + "-" + r[0]].concat(r.slice(1))); });
+      i = a.at_cost.owner_return; j = b.at_cost.owner_return;
+      if (i.state === "rate" && j.state === "rate" && Math.abs(i.rate - j.rate) > lim.points) out.push([c + "-irr", "Your IRR, " + c, i.rate, j.rate, true]);
+    });
+    return out.length ? el("table", { class: "res", id: "interest-table" }, el("thead", null, el("tr", null, th(""), th("Workbook's rule", true), th("On the balance", true))), el("tbody", null, out.map(function (r) {
+      return el("tr", { "data-row": r[0] }, el("td", { text: r[1] }), [r[2], r[3]].map(function (v) { return el("td", { class: "num", title: r[4] ? null : U.exact(v), text: r[4] ? C.percent(v, 1) : U.usdPlain(v) }); }));
+    }))) : null;
   }
 
-  // ---------------------------------------------------------------- where the sale money goes, what moves it, what the bank watches
-  var PIECES = { hard: ["Hard cost", "#257de0"], before: ["Before construction", "#5a9be8"], soft: ["Soft cost and contingency", "#8dbdf3"], over: ["Over the budget", "#ec4647"], loan: ["Loan interest and fee", "#c3dbf8"], selling: ["Agents, title, staging", "#f2a600"], partner: ["", "#aab3c0"], owner: ["", "#00a37f"], short: ["Shortfall", "#b3261e"] };
-  function moneyBox(ctx, M) {
-    var D = ctx.data, pf = D.proforma, t = M.typed, w;
-    var c = P.typedCase(pf.model, pf.settings, { price: t.price / 100, hard: t.hard, months: t.months, buyer: t.buyer, rate: t.rate }, null, pf.sale_costs);
-    try { w = P.saleMoney(pf.model, c.settings, c.kase, M.lead, pf.sale_costs); } catch (e) { if (!e.caseError) throw e; return U.box("sale_money", { title: "Where the sale money goes" }, U.note("No result: " + e.message)); }
-    var shown = L.parts(w.rows.map(function (r) { return r.v; }), L.whole(w.price)), share = pf.settings.owner_share;
-    function name(r) { return r.key === "partner" ? ctx.N.partner + "'s " + C.percent(1 - share, 0) + " of the profit" : r.key === "owner" ? "Yours, " + C.percent(share, 0) + " of the profit" : r.key === "over" && r.v < 0 ? "Under the budget" : PIECES[r.key][0]; }
-    var sum = w.rows.reduce(function (a, r) { return a + Math.max(0, r.v); }, 0);
-    return U.box("sale_money", { title: "Where the sale money goes, base case", tag: U.tagFor("profit") }, el("div", { class: "stackbar", "aria-hidden": "true" }, w.rows.filter(function (r) { return r.v > 0; }).map(function (r) { return el("i", { style: "width:" + (r.v / sum * 100).toFixed(3) + "%;background:" + PIECES[r.key][1], "data-t": name(r) + "\n" + U.usdPlain(r.v) }); })),
-      el("table", { class: "tight", id: "sale-money" }, el("tbody", null, w.rows.map(function (r, i) {
-        return el("tr", { "data-piece": r.key }, el("td", null, el("i", { class: "sq", style: "background:" + PIECES[r.key][1] }), name(r), r.key === "short" ? el("span", { class: "sm mut" }, "  you ", usd(Math.round(r.owner * 100)), ", " + ctx.N.partner + " ", usd(Math.round(r.partner * 100))) : null), el("td", { class: "num b" + (r.v < 0 ? " badt" : ""), title: U.exact(r.v), "data-v": r.v, text: U.dollarsOf(shown[i]) }), el("td", { class: "num mut", text: C.percent(r.v / w.price, 1) }));
-      }).concat([el("tr", { class: "total" }, td("Sale price"), el("td", { class: "num", title: U.exact(w.price), text: U.usdPlain(w.price) }), td("", "num"))]))),
-      (D.proforma.settings.owner_alone || []).length ? U.note("A cost that is yours alone comes out of your part after this split.") : null);
-  }
-  function movesBox(ctx, M) {
-    var pf = ctx.data.proforma, t = M.typed, list = pf.rules.moves;
-    if (!list) return null;
-    var got = P.moves(pf.model, pf.settings, { price: t.price / 100, hard: t.hard, months: t.months, buyer: t.buyer, rate: t.rate }, list, M.lead, pf.sale_costs).sort(function (a, b) { return Math.abs(b.v || 0) - Math.abs(a.v || 0); }), most = Math.max.apply(null, got.map(function (m) { return Math.abs(m.v || 0); }).concat([1]));
-    return U.box("moves_profit", { title: "What moves your profit most", tag: U.tagFor("profit") }, got.map(function (m) {
-      return el("div", { class: "mover", "data-move": m.key }, el("div", { class: "track" }, m.missing ? null : el("i", { class: m.v > 0 ? "up" : null, style: "width:" + (Math.abs(m.v) / most * 100).toFixed(2) + "%" })), el("span", { text: m.label }), el("b", { class: m.missing ? "mut" : m.v < 0 ? "badt" : "goodt", title: m.missing || U.exact(m.v), "data-v": m.missing ? null : m.v, text: m.missing ? "no result" : U.usdPlain(m.v, { plus: true }) }));
-    }), el("p", { class: "sm mut", text: "Each one alone, against the inputs on screen, base case. Counting the land moves the profit and not these amounts." }));
-  }
-  function bankBox(ctx, M) {
-    var D = ctx.data, B = D.insight && D.insight.bank, Ln = D.loan, t = M.typed, r = M.at.rows.base[M.lead], d = M.at.rows.downside[M.lead], g = D.proforma.rules.guideline;
-    if (!B) return U.box("bank_watch", { title: "What the bank watches" }, T.later());
-    function row(key, name, now, reads) { return el("tr", { "data-watch": key }, el("td", null, name), el("td", { class: "num b" }, now), el("td", { class: "mut" }, reads)); }
-    return U.box("bank_watch", { title: "What the bank watches", howMore: g ? el("p", { text: g.text + " (" + g.source + ")." }) : null }, el("table", { class: "tight", id: "bank-watch" }, el("thead", null, el("tr", null, th("Test"), th("Now", true), th("Beside it"))), el("tbody", null,
-      B.finished_value ? row("ltv", ["Loan to value, on the bank's " + U.usdPlain(B.finished_value) + " appraisal ", U.tag({ kind: "record", source: D.insight.source_names.lender || ctx.N.lender })], C.percent(Ln.amount / B.finished_value, 0), "At " + U.usdPlain(t.price) + " it is " + C.percent(Ln.amount / t.price, 0) + "." + (g ? " " + g.text + "." : "")) : null,
-      row("slack", ["Loan money left after priced overruns ", U.tagFor("slack_after")], usd(B.slack), C.percent(B.slack_share, 1) + " of what is left on the contract"),
-      row("contingency", ["Contingency left ", U.tagFor("contingency")], usd(B.contingency_left), C.percent(B.contingency_left / B.contingency_original, 0) + " of it left, with " + C.percent(B.contract_pct, 0) + " of the contract billed"),
-      row("reserve", ["Interest reserve against interest expected ", U.tagFor("interest_forecast")], [usd(B.reserve), " / ", r.missing ? MISS : usd(r.interest)], (B.runs_out_at ? "Runs out near a " + C.percent(B.runs_out_at, 1) + " rate in the published base case. " : "") + (d.missing ? "" : "The downside expects " + U.usdPlain(d.interest) + (d.interest > B.reserve ? ", past the reserve" : ""))),
-      B.inspection ? row("inspection", ["Work done, bank inspection of " + C.usDate(B.inspection.date) + " ", U.tagFor("bank_word")], B.inspection.pct + "%", C.percent(B.inspection.billed_pct, 1) + " of the contract was billed at " + B.inspection.draw) : null)));
+  /** What the app adds to the workbook, and the rerun of the workbook's own numbers. */
+  function tieFold(ctx) {
+    var pf = ctx.data.proforma;
+    return U.fold("tie", "Tie to " + ctx.N.workbook, function () {
+      return [el("table", { class: "res", id: "tie-table" }, el("thead", null, el("tr", null, th(""), th("App", true), th("Workbook", true))), el("tbody", null, pf.differences.map(function (d) {
+        return el("tr", null, el("td", { text: d.what }), [d.app, d.workbook].map(function (v) { return el("td", { class: "num", text: d.kind === "money" ? U.usdPlain(v) : C.percent(v, 2) }); }));
+      }))), el("p", { class: "sm mut", text: pf.tie.ok ? C.plural(pf.tie.compared, "figure", "figures") + " rerun from the workbook, all equal to the cent." : "NOT equal on " + pf.tie.off.join(", ") + "." }), interestTable(ctx)];
+    }, "card");
   }
 
-  // ---------------------------------------------------------------- the detail
-  function gapBody(ctx) {
-    var E = ctx.data.insight.equity;
-    function table(id, parts, coming, title) {
-      var short = coming + E.loan_left - parts.reduce(function (t, p) { return t + p.v; }, 0);
-      return el("div", null, el("h4", { text: title }), U.table("tight", [th("From the loan money left to the cash still to come"), th("Amount", true)], [el("tr", null, td("Loan money left, after priced overruns, turned around"), U.num(-E.loan_left))].concat(parts.map(function (p) { return el("tr", { "data-gap": p.key }, td(p.label), U.num(p.v)); })).concat(Math.abs(short) > 1 ? [el("tr", { "data-gap": "apart" }, el("td", { class: "missing" }, "Not explained by the parts above"), U.num(short))] : []).concat([el("tr", { class: "total" }, td("Cash calls and cash at closing, you and " + ctx.N.partner), U.num(coming))]), id));
-    }
-    return el("div", { class: "two" }, table("gap", E.gap_parts, E.calls_total, "If all of the allowance left is spent"), table("gap-none", E.gap_parts_unspent, E.calls_total_unspent, "If none of it is"));
-  }
-  function detailBox(ctx, M) {
-    var D = ctx.data, pf = D.proforma, cfg = pf.rules, views = cfg.land_views, N = ctx.N, st = ctx.state;
-    return U.box("pf_detail", { title: "The detail behind the pro-forma", tag: U.tagFor("profit") },
-      U.fold("all-cases", "Every case and every measure, " + N.partner + "'s part included", function () { return [caseTable(ctx, M), el("p", { class: "sub casenotes" }, cfg.cases.map(function (c) { return [el("b", { text: c.label + ": " }), c.explain + " "]; })),
-        el("p", { class: "sub casenotes" }, "Your profit, " + N.partner + "'s profit and any cost that is yours alone add up to the project profit shown. Point at a number for its cents.")]; }),
-      U.fold("list-prices", "Your profit at each list price, in all three cases", function () {
-        return U.table("tight prices", [th("Sale price", true)].concat(cfg.cases.map(function (c) { return th("You, " + c.label.toLowerCase(), true, c.explain, "signed"); })).concat([th("Where the price comes from")]), pf.prices.map(function (x) {
-          return el("tr", { "data-list-price": x.price }, el("td", { "data-v": x.price }, usd(x.price), el("span", { class: "quiet", text: "  " + x.label })), cfg.cases.map(function (c) { var m = mine(ctx, x.price, c.key, "at_cost"); return U.num(m.v, { cls: neg(m.v) || "", why: m.why }); }), td(x.source, "quiet"));
-        }), "list-prices", false, { asIs: true }); }),
-      U.fold("return-grids", "Return grids, as in " + N.workbook, function () {
-        var gv = st.gridView || "at_cost", vName = views.filter(function (v) { return v.key === gv; })[0].label;
-        return [el("div", { class: "gridbar" }, U.toggle(views.map(function (v) { return [v.key, v.label]; }), gv, function (k) { st.gridView = k; ctx.render(); }, "Land view"),
-          el("span", { class: "sub", text: "Cost moves hard cost, soft cost and contingency together. " + (ctx.W.grid_target || "") + " Target " + C.percent(pf.model.target_return, 0) + ". The grids follow the price, the agent fee and the loan rate typed; typed hard cost and months apply to the cases only." })),
-          el("div", { class: "two" }, gridCard(ctx, M, "owner", gv, "Your return a year, with the loan. " + vName), gridCard(ctx, M, "project", gv, "The project's return a year, before the loan. " + vName)), el("p", { class: "sub" }, pf.lead === "excel" ? cfg.grid.excel : cfg.grid.full, " ", U.how("Return grids"))]; }),
-      D.insight && D.insight.equity ? U.fold("gap", "Why cash still to come is not the loan money left on Draws and loan", function () { return gapBody(ctx); }) : null,
-      U.fold("settings", "What the cases cost the job at, and where the app differs from " + N.workbook, function () {
-        var st2 = pf.staging, stagingWords = st2.pick === "left_out" ? "Left out until quoted. It is listed as a cost not priced yet." : U.usdPlain(st2.amount) + (st2.placeholder ? " (a placeholder until the stager gives a quote)" : "") + ", " + (st2.pick === "llc" ? "a cost of sale of the project, shared through the split" : "your cost alone");
-        return el("div", { class: "two" },
-        el("div", null, el("h4", { text: "What the cases cost the job at" }), U.facts([
-          ["Expected cost at completion", usd(D.headline.expected), "The same figure as on Overview and Budget."], ["The budget", usd(D.headline.budget)],
-          ["Difference, treated as a cost the loan can pay", usd(D.headline.over, { plus: true })],
-          ["Staging", [stagingWords, st2.placeholder && st2.pick !== "left_out" ? U.estMark(st2.note, "placeholder") : null], cfg.staging[st2.pick]],
-          ["Land at market value", usd(pf.land.value), pf.land.note], ["Sale date in the money plan", C.usDate(pf.sale_date)], ["Listing date in the money plan", C.usDate(pf.listing_date)],
-          ["One more month costs", [usd(pf.month_cost), pf.rate_placeholder ? U.estMark("The loan rate is a placeholder until a bank statement gives the real one.", "placeholder rate") : null]]]),
-          U.how("One cost for one job")),
-        el("div", null, el("h4", { text: ctx.W.differences_title || "Where the app's settings differ" }), pf.differences.length ? null : U.note("Nothing differs."),
-          pf.differences.length ? U.table("tight", [th("Setting"), th("The app", true), th("The workbook", true)], pf.differences.map(function (d) {
-            return el("tr", null, td(d.what), d.kind === "money" ? U.num(d.app) : el("td", { class: "num", text: C.percent(d.app, 2) }), d.kind === "money" ? U.num(d.workbook) : el("td", { class: "num", text: C.percent(d.workbook, 2) }));
-          }), "differs") : null,
-          el("p", { class: "sub", text: "The workbook's own results are rerun at every refresh and must come out to the cent: " + (pf.tie.ok ? C.plural(pf.tie.compared, "figure", "figures") + " compared, all equal." : "NOT equal on " + pf.tie.off.join(", ") + ".") }))); }));
+  /** His profit at the build before, beside today's, where the option changes nothing but the price. */
+  function lastTime(ctx, x, W, view) {
+    var p = ctx.data.previous, was = p && p.headline.sale && ((p.headline.sale[String(W.t.price)] || {}).base || {})[view];
+    if (was === undefined || was === null || Object.keys(x).some(function (k) { return k !== "price" && k !== "per"; }) || U.wholeCents(was) === wholeParts(W.r).owner[view]) return null;
+    return "was " + U.usdPlain(U.wholeCents(was)) + " on " + C.usDate(p.as_of);
   }
 
+  // ---------------------------------------------------------------- the tab
   T.proforma = function (ctx) {
-    var bad = ctx.state.bad && Object.keys(ctx.state.bad)[0], M = T.saleModel(ctx);
-    var inputs = inputsCard(ctx, M.typed);
-    if (bad) return [el("div", { class: "pf3" }, inputs, U.box("results", { title: "No results" }, el("p", { class: "note bad", id: "no-result", text: ctx.state.bad[bad] })))];
-    return [el("div", { class: "pf3" }, el("div", { class: "stack" }, inputs, movesBox(ctx, M)), el("div", { class: "stack" }, resultsCard(ctx, M), bankBox(ctx, M)), el("div", { class: "stack" }, gridBox(ctx, M), moneyBox(ctx, M))), detailBox(ctx, M)];
+    var pf = ctx.data.proforma, cfg = pf.rules, ret = { "return": cfg.return }, O = optionOf(ctx), bar = V.optionBar(ctx, O), st = ctx.state, view = st.land || "at_cost", sf = sizeOf(ctx);
+    if (st.view === "compare" && O.list.length > 1) return [bar, V.compare(ctx, O, O.list.map(function (o) {
+      var w = work(ctx, o.inputs, "base");
+      if (w.r.missing) return { name: o.name, problem: w.r.missing };
+      return { name: o.name, rows: [{ key: "price", label: "Sale price", kind: "money", v: w.t.price / 100 }, { key: "price_sf", label: "Sale price per SF", kind: "sf", v: sf ? w.t.price / 100 / sf : null }, { key: "close", label: "Closing", kind: "text", v: C.monthName(pf.model.dates[w.r.sale_month]) }, { key: "rate", label: "Interest rate", kind: "percent", v: w.t.rate, digits: 2 }, { head: "Cost" }].concat(groupRows(ctx, w), [{ head: "Returns, land at cost" }], rows(ctx, w, "at_cost", true, true).filter(function (x) { return x.key !== "gross"; })) };
+    }), ret)];
+    var W = work(ctx, O.now.inputs, "base");
+    if (W.r.missing) return [bar, V.page(inputs(ctx, O, W), V.card("plan_results", "Returns", null, el("p", { class: "note bad", id: "no-result", text: "No result: " + W.r.missing + "." })), null)];
+    var base = rows(ctx, W, view), last = lastTime(ctx, O.now.inputs, W, view), steps = (window.BudgetPlan || {}).RULES.grid, hard = groupRows(ctx, W)[1].real, pub = published(ctx), left = inputs(ctx, O, W, V.live(base, ret));
+    if (last) base.filter(function (x) { return x.key === "profit"; })[0].sub = last;
+    var landToggle = U.toggle([["at_cost", "Land at cost"], ["at_market", "Land at " + money(W.t.land)]], view, function (k) { st.land = k; ctx.render(); }, "Land view");
+    function scenario(which, label) {
+      var w = work(ctx, O.now.inputs, which), p = which[0] + "_", max = (cfg.boxes || { months: { max: 12 } }).months.max;
+      function f(key, text, kind, low, high) { return { id: "f-" + p + key, label: text, kind: kind, v: W.t[p + key], wrong: function (v) { if (v === "") return "Needs a number."; if (v < low || v > high) return kind === "percent" ? "From " + low * 100 + "% to " + high * 100 + "%." : "From " + low + " to " + high + "."; return kind === "percent" ? C.typedAsShare(v, 0.005) || V.wrongWay(which, key, v) : Math.floor(v) !== v ? "Whole months only." : null; },
+        set: function (v) { var q = clone(optionOf(ctx).now.inputs); if (v === pub[p + key]) delete q[p + key]; else q[p + key] = v; O.write(q); } }; }
+      return V.scenario(ctx, { which: which, label: label, fields: [f("price", "Sale price", "percent", -0.9, 0.5), f("hard", "Hard cost", "percent", -0.5, 1), f("months", "Months to closing", "number", 0, max)], rows: w.r.missing ? [] : rows(ctx, w, view, true), base: base, cfg: ret, problem: w.r.missing ? "No result: " + w.r.missing + "." : null });
+    }
+    var cells = steps.map(function (h) { return steps.map(function (s) {
+      var q = clone(O.now.inputs); q.u_price = s; q.u_hard = h; q.u_months = 0;
+      var w = s === 0 && h === 0 ? W : work(ctx, q, "upside");
+      return w.r.missing ? { missing: w.r.missing } : { profit: w.r[view].owner_profit / 100, irr: w.r[view].owner_return };
+    }); });
+    return [bar, V.page(left, V.card("plan_results", ["Returns", U.tagFor("profit")], landToggle, V.table(ctx, "res-base", base, ret), scenario("downside", "Downside"), scenario("upside", "Upside")),
+      [V.card("plan_financing", ["Financing", U.tagFor("profit")], null, V.table(ctx, "res-financing", financeRows(ctx, W), ret)),
+        V.grid(ctx, { cells: cells, prices: steps.map(function (s) { return { step: s, text: "$" + C.compact(W.t.price * (1 + s), 2).replace("$", "") }; }), hards: steps.map(function (s) { return { step: s, text: money(hard * (1 + s)) }; }) })],
+      [cash(ctx, W), tieFold(ctx)])];
   };
 })();

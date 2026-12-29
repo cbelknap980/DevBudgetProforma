@@ -1,13 +1,13 @@
 /* What the browser keeps for this app: notes, the project last picked, a typed sale price for each project under construction,
-   the deal as typed for each project in planning, the options saved from it, the decisions marked done, and how two things were last
-   set: the update steps folded or not, and prices in total or per square foot. Pure functions: nothing here touches the page
+   the options of each project and the one on screen, the names the owner gave, the projects the owner added, the decisions marked done,
+   and how two things were last set: the update steps folded or not, and prices in total or per square foot. Pure functions: nothing here touches the page
    or the browser's storage, so every one is unit tested (tests/store.test.js). The page reads the stored text, hands it to
    these functions and writes back what they return. */
 (function (root) {
   "use strict";
   var SCHEMA = 2, KIND = "development budget and pro-forma copy";
 
-  function empty() { return { schema: SCHEMA, notes: [], pick: "", prices: {}, deals: {}, options: {}, done: {}, strip: false, per: "total" }; }
+  function empty() { return { schema: SCHEMA, notes: [], pick: "", prices: {}, deals: {}, options: {}, done: {}, strip: false, per: "total", at: {}, names: {}, own: [] }; }
   function isObject(x) { return !!x && typeof x === "object" && !Array.isArray(x); }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
 
@@ -20,11 +20,20 @@
     if (!isObject(byProject)) return out;
     Object.keys(byProject).forEach(function (p) {
       var list = (Array.isArray(byProject[p]) ? byProject[p] : []).filter(function (o) { return o && typeof o.name === "string" && o.name.trim() && isObject(o.inputs); })
-        .map(function (o) { return { name: o.name.trim(), inputs: clone(o.inputs), saved_at: typeof o.saved_at === "string" ? o.saved_at : "" }; });
+        .map(function (o) { var one = { name: o.name.trim(), inputs: clone(o.inputs), saved_at: typeof o.saved_at === "string" ? o.saved_at : "" }; if (o.follows === true) one.follows = true; return one; });
       if (list.length) out[p] = list;
     });
     return out;
   }
+
+  /** Short texts by project: the option on screen, and the name the owner gave the project. */
+  function cleanTexts(byProject) {
+    var out = {};
+    if (isObject(byProject)) Object.keys(byProject).forEach(function (p) { if (typeof byProject[p] === "string" && byProject[p].trim()) out[p] = byProject[p].trim(); });
+    return out;
+  }
+  /** Projects the owner added: { id, name }. */
+  function cleanOwn(list) { return (Array.isArray(list) ? list : []).filter(function (x) { return isObject(x) && /^own-\d+$/.test(x.id) && typeof x.name === "string" && x.name.trim(); }).map(function (x) { return { id: x.id, name: x.name.trim() }; }); }
 
   /** Done marks: { project: { decision id: the date it was marked } }. */
   function cleanDone(byProject) {
@@ -58,17 +67,19 @@
     });
     s.options = cleanOptions(raw.options);
     s.done = cleanDone(raw.done);
+    s.at = cleanTexts(raw.at); s.names = cleanTexts(raw.names); s.own = cleanOwn(raw.own);
     s.strip = raw.strip === true;
     s.per = raw.per === "sf" ? "sf" : "total";
     return out;
   }
 
+  function textOf(v) { return v === undefined || v === null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v).trim(); }
   /** Two sets of deal inputs are the same when every input reads the same once typed: "" and a missing input are both blank. */
   function sameInputs(a, b) {
     var keys = {};
     Object.keys(a || {}).concat(Object.keys(b || {})).forEach(function (k) { keys[k] = 1; });
     return Object.keys(keys).every(function (k) {
-      var x = a[k] === undefined || a[k] === null ? "" : String(a[k]).trim(), y = b[k] === undefined || b[k] === null ? "" : String(b[k]).trim();
+      var x = textOf(a[k]), y = textOf(b[k]);
       if (x === y) return true;
       return x !== "" && y !== "" && !isNaN(Number(x)) && Number(x) === Number(y);
     });
@@ -80,6 +91,95 @@
   function freeName(store, project, name) {
     if (!find(store, project, name)) return name;
     for (var i = 2; ; i++) if (!find(store, project, name + " (" + i + ")")) return name + " (" + i + ")";
+  }
+
+  // ---------------------------------------------------------------- the options of a project, one of them on screen
+  /** The options as the page lists them: { list: [{ name, inputs, follows }], at: the name on screen }.
+   *  seed: { name, inputs }, the published numbers. An option that follows holds no inputs of its own: it is the seed, and moves with
+   *  a refresh. A project whose options were last saved by 1.1.0 or earlier (nothing in `at`) lists the seed first, then what was
+   *  saved, then a deal typed and never saved. */
+  function optionsOf(store, p, seed) {
+    var saved = listOf(store, p), list, deal, same, name, price;
+    if (store.at[p]) {
+      list = saved.map(function (o) { return o.follows ? { name: o.name, inputs: clone(seed.inputs), follows: true } : clone(o); });
+      if (!list.length) list = [{ name: seed.name, inputs: clone(seed.inputs), follows: true }];
+      return { list: list, at: list.some(function (o) { return o.name === store.at[p]; }) ? store.at[p] : list[0].name };
+    }
+    name = seed.name; for (var i = 2; find(store, p, name); i++) name = seed.name + " (" + i + ")";
+    list = [{ name: name, inputs: clone(seed.inputs), follows: true }].concat(clone(saved));
+    deal = store.deals[p]; price = store.prices[p];
+    if (typeof price === "number" && price !== seed.inputs.price) { list[0] = { name: name, inputs: Object.assign({}, seed.inputs, { price: price }) }; }
+    if (!deal) return { list: list, at: name };
+    same = saved.filter(function (o) { return sameInputs(o.inputs, deal.inputs); })[0];
+    if (!same && deal.changed) {
+      same = { name: freeName(store, p, deal.from ? deal.from + ", changed" : "Typed deal"), inputs: clone(deal.inputs), saved_at: "" };
+      list.push(same);
+    }
+    return { list: list, at: same ? same.name : name };
+  }
+  /** The same options written into the store, so that saving, renaming and deleting work on all of them. */
+  function begin(store, p, seed) {
+    if (store.at[p] && listOf(store, p).length) return store;
+    var now = optionsOf(store, p, seed), out = clone(store);
+    out.options[p] = now.list.map(function (o) { return Object.assign({ name: o.name, inputs: o.follows ? {} : o.inputs, saved_at: o.saved_at || "" }, o.follows ? { follows: true } : null); });
+    out.at[p] = now.at;
+    delete out.deals[p]; delete out.prices[p];
+    return out;
+  }
+  function choose(store, p, name) { var out = clone(store), o = find(store, p, name); if (o) out.at[p] = o.name; return out; }
+  /** Write inputs into an option. It stops following the published numbers, unless what is typed is the published numbers. */
+  function edit(store, p, name, inputs, seed, now) {
+    var out = clone(store);
+    out.options[p] = listOf(out, p).map(function (o) {
+      if (o.name !== name) return o;
+      return sameInputs(inputs, seed.inputs) ? { name: o.name, inputs: {}, saved_at: now || "", follows: true } : { name: o.name, inputs: clone(inputs), saved_at: now || "" };
+    });
+    return out;
+  }
+  /** A copy of an option right after it, on screen under the next free name. */
+  function duplicate(store, p, name, now) {
+    var out = clone(store), list = listOf(out, p), at = list.findIndex(function (o) { return o.name === name; }), made = clone(list[at]);
+    made.name = freeName(store, p, name.replace(/ \(\d+\)$/, "")); made.saved_at = now || "";
+    list.splice(at + 1, 0, made); out.at[p] = made.name;
+    return { store: out, name: made.name };
+  }
+  /** Take an option out. The one before it comes on screen. The last one can't go. */
+  function remove(store, p, name) {
+    var list = listOf(store, p), at = list.findIndex(function (o) { return o.name === name; });
+    if (at === -1 || list.length < 2) return { ok: false, why: "A project keeps at least one option." };
+    var out = clone(store), gone = out.options[p].splice(at, 1)[0];
+    if (out.at[p] === name) out.at[p] = out.options[p][Math.max(0, at - 1)].name;
+    return { ok: true, store: out, removed: gone, place: at };
+  }
+  function putBack(store, p, option, place) {
+    var out = clone(store), back = clone(option);
+    back.name = freeName(out, p, back.name);
+    out.options[p] = listOf(out, p).slice(); out.options[p].splice(Math.min(place, out.options[p].length), 0, back); out.at[p] = back.name;
+    return out;
+  }
+  /** The owner's own name for a project. An empty name goes back to the published one. */
+  function nameProject(store, p, name, published) {
+    var out = clone(store), t = String(name || "").trim();
+    out.own.forEach(function (x) { if (x.id === p && t) x.name = t; });
+    if (!out.own.some(function (x) { return x.id === p; })) { if (t && t !== published) out.names[p] = t; else delete out.names[p]; }
+    return out;
+  }
+  /** now: the time in milliseconds. It makes the id, so a project deleted since and one added later never share one, also through a copy file. */
+  function addProject(store, name, now) {
+    var out = clone(store), k = now || 1;
+    while (out.own.some(function (x) { return x.id === "own-" + k; }) || out.options["own-" + k]) k++;
+    out.own.push({ id: "own-" + k, name: name }); out.pick = "own-" + k;
+    return { store: out, id: "own-" + k };
+  }
+  function removeProject(store, p) {
+    var out = clone(store), gone = { project: out.own.filter(function (x) { return x.id === p; })[0], options: out.options[p], at: out.at[p] };
+    out.own = out.own.filter(function (x) { return x.id !== p; }); delete out.options[p]; delete out.at[p]; delete out.deals[p]; if (out.pick === p) out.pick = "";
+    return { store: out, removed: gone };
+  }
+  function putBackProject(store, gone) {
+    var out = clone(store), p = gone.project.id;
+    out.own.push(gone.project); if (gone.options) out.options[p] = gone.options; if (gone.at) out.at[p] = gone.at; out.pick = p;
+    return out;
   }
 
   /** Save the inputs as a named option. With the name already used and no mode, nothing changes and the answer says clash.
@@ -136,12 +236,15 @@
     var out = clone(store);
     out.options[project].forEach(function (o) { if (o.name === had.name) o.name = to; });
     Object.keys(out.deals).forEach(function (p) { if (p === project && out.deals[p].from === had.name) out.deals[p].from = to; });
+    if (out.at[project] === had.name) out.at[project] = to;
     return { ok: true, store: out, name: to };
   }
 
-  /** The text of a copy file: every option, every note and every done mark. The key, the pick and typed prices stay in the browser. */
+  /** The text of a copy file: every option, every note and every done mark. The key and the pick stay in the browser. */
   function copyText(store, now) {
-    return JSON.stringify({ kind: KIND, schema: SCHEMA, saved_at: now || "", options: store.options, notes: store.notes, deals: store.deals, done: store.done || {} }, null, 1);
+    var options = {};                                     // an option that only follows the published numbers holds nothing to keep
+    Object.keys(store.options).forEach(function (p) { var l = store.options[p].filter(function (o) { return !o.follows; }); if (l.length) options[p] = l; });
+    return JSON.stringify({ kind: KIND, schema: SCHEMA, saved_at: now || "", options: options, notes: store.notes, deals: store.deals, done: store.done || {}, names: store.names || {}, own: store.own || [] }, null, 1);
   }
 
   /** Add a copy file's options and notes to what is there. Nothing already there is replaced: an option the same in name and
@@ -171,6 +274,10 @@
       out.notes.push(n); added.notes.push(n.text);
     });
     var done = cleanDone(raw.done);
+    /* an added project comes back with its options; a name the owner gave a project comes back only where none is set here */
+    cleanOwn(raw.own).forEach(function (x) { if (!out.own.some(function (h) { return h.id === x.id; })) { out.own.push(x); (added.own = added.own || []).push(x.id); } });
+    raw.names = cleanTexts(raw.names);
+    Object.keys(raw.names).forEach(function (p) { if (!out.names[p]) { out.names[p] = raw.names[p]; (added.names = added.names || []).push(p); } });
     out.done = out.done || {};
     Object.keys(done).forEach(function (p) { Object.keys(done[p]).forEach(function (id) {
       if (out.done[p] && out.done[p][id]) { skipped++; return; }
@@ -189,11 +296,13 @@
     added.notes.forEach(function (text) {
       for (var i = out.notes.length - 1; i >= 0; i--) if (out.notes[i].text === text) { out.notes.splice(i, 1); break; }
     });
+    (added.own || []).forEach(function (id) { out.own = out.own.filter(function (x) { return x.id !== id; }); if (out.pick === id) out.pick = ""; });
+    (added.names || []).forEach(function (p) { delete out.names[p]; });
     (added.done || []).forEach(function (pair) { if (out.done && out.done[pair[0]]) { delete out.done[pair[0]][pair[1]]; if (!Object.keys(out.done[pair[0]]).length) delete out.done[pair[0]]; } });
     return out;
   }
 
-  var api = { SCHEMA: SCHEMA, KIND: KIND, empty: empty, read: read, sameInputs: sameInputs, find: find, freeName: freeName, saveOption: saveOption, restoreOption: restoreOption,
+  var api = { SCHEMA: SCHEMA, KIND: KIND, empty: empty, read: read, sameInputs: sameInputs, find: find, freeName: freeName, saveOption: saveOption, restoreOption: restoreOption, optionsOf: optionsOf, begin: begin, choose: choose, edit: edit, duplicate: duplicate, remove: remove, putBack: putBack, nameProject: nameProject, addProject: addProject, removeProject: removeProject, putBackProject: putBackProject,
     deleteOption: deleteOption, renameOption: renameOption, copyText: copyText, bringBack: bringBack, undoBringBack: undoBringBack };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetStore = api;

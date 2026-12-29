@@ -12,7 +12,7 @@
   var index = null, loadProject = null, DATA = null, tabs = [], store = S.empty(), storeNote = "", saveProblem = "", loading = "", loadSeq = 0;
   var state = freshState();
 
-  function freshState() { return { tab: "", drill: null, under: [], howQuery: "", undo: null, ask: null, said: "", open: {}, sort: {}, what: {}, deal: {}, typed: {}, raw: {}, bad: {}, noteDraft: "" }; }
+  function freshState() { return { tab: "", drill: null, under: [], howQuery: "", undo: null, ask: null, said: "", open: {}, sort: {}, what: {}, deal: {}, typed: {}, raw: {}, bad: {}, view: "plan", naming: null, noteDraft: "" }; }
   function fail(why, help) { return window.BudgetFail(why, help); }
 
   // ---------------------------------------------------------------- what the browser keeps
@@ -58,18 +58,33 @@
   });
 
   // ---------------------------------------------------------------- projects
-  function entryOf(id) { return index.projects.filter(function (p) { return p.id === id; })[0] || null; }
-  function pick(id, remember) {
+  /** Every project: the published ones, then those the owner added. An added one borrows the rules of a published project in planning. */
+  function projects() {
+    var like = index.projects.filter(function (p) { return p.stage === "planning"; })[0];
+    return index.projects.concat(like ? store.own.map(function (x) { return { id: x.id, name: x.name, stage: "planning", file: like.file, own: true }; }) : []);
+  }
+  function entryOf(id) { return projects().filter(function (p) { return p.id === id; })[0] || null; }
+  function nameOf(entry) { return store.names[entry.id] || entry.name; }
+  function pick(id, remember, then) {
     var entry = entryOf(id) || index.projects[0], seq = ++loadSeq;
     if (remember) mutate(function (s) { s.pick = entry.id; return s; });
-    loading = entry.name;
+    loading = nameOf(entry);
     if (DATA) render();
     loadProject(entry, function (problem, data) {
       if (seq !== loadSeq) return;                           // a later pick overtook this one
       loading = "";
       if (problem) return fail(problem, "Reload the page. If it still fails, tell Claude what this screen says.");
-      open(data);
+      open(entry.own ? ownData(data, entry) : data);
+      if (then) then();
     });
+  }
+  /** The data of a project the owner added: the rules and wording of the one it borrows from, its terms and percentages marked as
+   *  estimates, and none of its amounts. */
+  function ownData(data, entry) {
+    var D = JSON.parse(JSON.stringify(data)), P = window.BudgetPlan, like = P.start(D.deal, D.deal.rules), said = "Estimate. From " + data.names.project + ".";
+    D.id = entry.id; D.own = true; D.names.project = D.project.name = D.project.phase = entry.name;
+    D.deal.plan = P.empty(like, said); D.deal.lines = null; D.deal.seed = null; D.deal.filled = P.borrowed(D.deal.plan, said); D.deal.comps = null; D.deal.seed_name = "Option 1"; D.deal.seed_note = ""; D.checks = []; D.previous = null; D.meta.as_of = null;
+    return D;
   }
   function open(data) {
     DATA = data;
@@ -80,6 +95,7 @@
     state.howQuery = how;
     state.tab = tabs.some(function (t) { return t.key === keep; }) ? keep : tabs[0].key;
     readHash();
+    if (store.names[data.id]) data.names.project = store.names[data.id];
     ctx.data = data; ctx.N = data.names; ctx.W = (data.views && data.views.words) || {}; ctx.state = state; ctx.tabs = tabs;
     ctx.engine = T.checkEngine ? T.checkEngine(data) : { off: {}, count: 0 };
     try { if (depth()) history.replaceState(null, "", location.href); } catch (e) { /* no panel is open on a fresh screen, so no step is kept for one */ }
@@ -187,10 +203,28 @@
     return out.map(function (c, i) { return { c: c, i: i }; }).sort(function (a, b) { return order[a.c.level] - order[b.c.level] || a.i - b.i; }).map(function (x) { return x.c; });
   }
 
+  /** The project's name, its pencil, and + for a new one. */
   function picker() {
+    var entry = entryOf(DATA.id) || { id: DATA.id, name: DATA.names.project }, V = T.plan;   /* a project just deleted is still on screen for a moment */
+    if (state.naming && state.naming.what === "project") return el("span", { class: "projname" }, V.nameBox(ctx, { id: "project-name", label: "Project name", save: function (text) {
+      if (entry.own && !text.trim()) return "Type a name.";
+      mutate(function (s) { return S.nameProject(s, DATA.id, text, entry.own ? "" : entry.name); });
+      DATA.names.project = nameOf(entryOf(DATA.id)); return "";
+    } }));
+    return el("span", { class: "projname" }, pickerBox(), V.pencil("Rename project", function () { V.rename(ctx, "project", nameOf(entry), "project-name"); }),
+      el("button", { type: "button", class: "icon", id: "project-add", title: "New project", "aria-label": "New project", onclick: function () {
+        var made = null; mutate(function (s) { made = S.addProject(s, "New project", Date.now()); return made.store; });
+        state.tab = "proforma"; state.naming = null; pick(made.id, false, function () { V.rename(ctx, "project", "New project", "project-name"); });
+      } }, "+"),
+      entry.own ? el("button", { type: "button", class: "icon", id: "project-delete", title: "Delete project", "aria-label": "Delete project", onclick: function () {
+        var r = null, name = nameOf(entry); mutate(function (s) { r = S.removeProject(s, entry.id); return r.store; });
+        pick("", false, function () { offerUndo(name + " deleted.", function () { mutate(function (s) { return S.putBackProject(s, r.removed); }); pick(r.removed.project.id, false); }); render(); });
+      } }, "\u00d7") : null);
+  }
+  function pickerBox() {
     var sel = el("select", { class: "picker", "aria-label": "Project", "data-f": "picker", onchange: function (e) { pick(e.target.value, true); } },
-      index.projects.map(function (p) {
-        var o = el("option", { value: p.id, text: p.name + (p.stage === "planning" ? " (in planning)" : "") });
+      projects().map(function (p) {
+        var o = el("option", { value: p.id, text: nameOf(p) + (p.stage === "planning" ? " (in planning)" : "") });
         if (DATA && p.id === DATA.id) o.selected = true;
         return o;
       }));

@@ -7,6 +7,7 @@
    cfg     rules/deal-screener.json, carried in the data file  */
 (function (root) {
   "use strict";
+  var Core = typeof module !== "undefined" && module.exports ? require("./core.js") : root.BudgetCore;
 
   function sum(a) { var t = 0; for (var i = 0; i < a.length; i++) t += a[i]; return t; }
   function num(v) { return v === "" || v === null || v === undefined ? 0 : Number(v); }
@@ -29,6 +30,7 @@
       if (blank) { if (d.required) problems.push({ key: d.key, message: d.label + ": needs a number." }); return; }
       if (typeof v !== "number" || !isFinite(v)) { problems.push({ key: d.key, message: d.label + ": is not a number." }); return; }
       if (v < d.min || v > d.max) problems.push({ key: d.key, message: d.label + ": must be from " + limit(d, d.min) + " to " + limit(d, d.max) + "." });
+      else if (d.kind === "percent" && Core.typedAsShare(v, d.least)) problems.push({ key: d.key, message: d.label + ": " + Core.typedAsShare(v, d.least) });
       else if (d.whole && Math.floor(v) !== v) problems.push({ key: d.key, message: d.label + ": must be a whole number." });
     });
     (cfg.one_of || []).forEach(function (o) {
@@ -64,44 +66,56 @@
     var loanFee = num(p.loan_fee_pct) * loan, equity = Math.max(0, total + loanFee - loan);
     var gcCalls = partner ? num(p.gc_calls) : 0, gcProfit = partner ? num(p.gc_profit) : 0, returnFirst = partner ? p.return_first : "Yes";
     var first = mPre + mBuild + num(p.m_sale) + (downside ? num(p.d_months) : 0), last = lastClosing(p, downside), n = last + 1;
-    var r = { cost: [], net: [], interest: [], equity: [], draw: [], call: [], repaid: [], left: [], balance: [], dist: [], cashIn: [], yourIn: [], closed: [] };
-    var closedSoFar = 0, equityUsed = 0, drawn = 0, bal = 0, m;
+    var closedSoFar = 0, costs = [], nets = [], closed = [], m;
     for (m = 0; m < n; m++) {
       var u = m >= first && m <= last ? Math.min(closings, units - closedSoFar) : 0;
-      var cost = (m === 0 ? landCost : 0) +
+      costs.push((m === 0 ? landCost : 0) +
         (mPre === 0 ? (m === 0 ? num(p.predev) : 0) : (m < mPre ? num(p.predev) / mPre : 0)) +
         (m === mPre ? num(p.fees_unit) * units + num(p.site) + loanFee : 0) +
         (m >= mPre && m < mPre + mBuild ? build / mBuild : 0) +
-        (m >= mPre + mBuild && m <= last ? num(p.holding) * (units - closedSoFar) : 0);
-      closedSoFar += u;
-      var net = u * price * (1 - num(p.cost_of_sale)), interest = bal * num(p.rate) / 12, need = cost + interest;
-      var e = Math.min(need, Math.max(0, equity - equityUsed)); equityUsed += e;
-      var d = m >= mPre ? Math.min(need - e, Math.max(0, loan - drawn)) : 0; drawn += d;
+        (m >= mPre + mBuild && m <= last ? num(p.holding) * (units - closedSoFar) : 0));
+      closedSoFar += u; closed.push(u);
+      nets.push(u * price * (1 - num(p.cost_of_sale)));
+    }
+    /* a mortgage on the land is paid off ahead of the partners: only the owner's equity in the land goes into the split */
+    var landOut = returnFirst === "No" ? Math.max(0, landCost - num(p.land_owed)) : 0;
+    var f = fund({ costs: costs, nets: nets, closed: closed, loan_start: mPre, loan: loan, equity: equity, rate: num(p.rate), partner_calls: gcCalls, partner_profit: gcProfit, land_out: landOut }), r = f.rows;
+    var project = f.project, costWithInterest = sum(r.cost) + sum(r.interest), netPerSf = 0;
+    for (m = 0; m < n; m++) netPerSf += r.closed[m] * sf * (1 - num(p.cost_of_sale)) / Math.pow(1 + num(p.target), m / 12);
+    return { rows: r, n: n, land: land, price: price, gross: gross, loan: loan, equity: equity, fee: fee, last: last, yourDist: f.yourDist, yourFlow: f.yourFlow, gcFlow: f.gcFlow,
+      profit: sum(f.yourFlow), yourIn: sum(r.yourIn), yourOut: sum(f.yourDist), peak: f.peak, project: project, costWithInterest: costWithInterest,
+      margin: costWithInterest ? project / costWithInterest : 0, gcTake: partner ? sum(f.gcFlow) : fee, interest: sum(r.interest), calls: sum(r.call) + sum(r.left),
+      totalBeforeInterest: sum(r.cost), netSales: sum(r.net), netPerSf: netPerSf, balanceAtLast: r.balance[last] };
+  }
+
+  /** The money month by month: closing equity first, then the loan from loan_start on, then cash calls. Sales repay the loan first and
+   *  the rest is paid out. What was put in comes back before the split, less land_out, which goes into the split instead.
+   *  s: { costs, nets, closed (by month), loan_start, loan, equity, rate, partner_calls, partner_profit, land_out } */
+  function fund(s) {
+    var n = s.costs.length, last = n - 1, m;
+    var r = { cost: [], net: [], interest: [], equity: [], draw: [], call: [], repaid: [], left: [], balance: [], dist: [], cashIn: [], yourIn: [], closed: [] };
+    var equityUsed = 0, drawn = 0, bal = 0;
+    for (m = 0; m < n; m++) {
+      var cost = s.costs[m], net = s.nets[m], interest = bal * s.rate / 12, need = cost + interest;
+      var e = Math.min(need, Math.max(0, s.equity - equityUsed)); equityUsed += e;
+      var d = m >= s.loan_start ? Math.min(need - e, Math.max(0, s.loan - drawn)) : 0; drawn += d;
       var call = need - e - d, repaid = Math.min(net, bal + d);
       var left = m === last ? Math.max(0, bal + d - repaid) : 0;
       bal = bal + d - repaid - left;
       r.cost.push(cost); r.net.push(net); r.interest.push(interest); r.equity.push(e); r.draw.push(d); r.call.push(call); r.repaid.push(repaid);
       r.left.push(left); r.balance.push(bal); r.dist.push(net - repaid); r.cashIn.push(e + call + left);
-      r.yourIn.push(e + (m < mPre ? 1 : 1 - gcCalls) * (call + left)); r.closed.push(u);
+      r.yourIn.push(e + (m < s.loan_start ? 1 : 1 - s.partner_calls) * (call + left)); r.closed.push(s.closed[m]);
     }
-    /* a mortgage on the land is paid off ahead of the partners: only the owner's equity in the land goes into the split */
-    var landOut = returnFirst === "No" ? Math.max(0, landCost - num(p.land_owed)) : 0;
-    var refunded = sum(r.cashIn) - landOut, yourShare = refunded ? (sum(r.yourIn) - landOut) / refunded : 1;
+    var refunded = sum(r.cashIn) - s.land_out, yourShare = refunded ? (sum(r.yourIn) - s.land_out) / refunded : 1;
     var yourDist = [], yourFlow = [], gcFlow = [], cum = 0, before = 0, peak = -Infinity, inSoFar = 0, outSoFar = 0;
     for (m = 0; m < n; m++) {
       cum += r.dist[m];
       var ref = Math.min(cum, refunded) - before; before = Math.min(cum, refunded);
-      var mine = ref * yourShare + (r.dist[m] - ref) * (1 - gcProfit);
+      var mine = ref * yourShare + (r.dist[m] - ref) * (1 - s.partner_profit);
       yourDist.push(mine); yourFlow.push(mine - r.yourIn[m]); gcFlow.push((r.dist[m] - mine) - (r.cashIn[m] - r.yourIn[m]));
       inSoFar += r.yourIn[m]; outSoFar += mine; peak = Math.max(peak, inSoFar - outSoFar);
     }
-    var project = sum(r.dist) - sum(r.cashIn), costWithInterest = sum(r.cost) + sum(r.interest);
-    var netPerSf = 0;
-    for (m = 0; m < n; m++) netPerSf += r.closed[m] * sf * (1 - num(p.cost_of_sale)) / Math.pow(1 + num(p.target), m / 12);
-    return { rows: r, n: n, land: land, price: price, gross: gross, loan: loan, equity: equity, fee: fee, last: last, yourDist: yourDist, yourFlow: yourFlow, gcFlow: gcFlow,
-      profit: sum(yourFlow), yourIn: sum(r.yourIn), yourOut: sum(yourDist), peak: peak, project: project, costWithInterest: costWithInterest,
-      margin: costWithInterest ? project / costWithInterest : 0, gcTake: partner ? sum(gcFlow) : fee, interest: sum(r.interest), calls: sum(r.call) + sum(r.left),
-      totalBeforeInterest: sum(r.cost), netSales: sum(r.net), netPerSf: netPerSf, balanceAtLast: r.balance[last] };
+    return { rows: r, yourDist: yourDist, yourFlow: yourFlow, gcFlow: gcFlow, peak: peak, project: sum(r.dist) - sum(r.cashIn) };
   }
 
   function npvMonthly(rate, flows) { var t = 0; for (var i = 0; i < flows.length; i++) t += flows[i] / Math.pow(1 + rate, i); return t; }
@@ -238,7 +252,7 @@
       break_even: open && open.break_even, over_top: open && open.break_even && comps ? open.break_even / comps.high - 1 : null, contingency: num(inputs.cont_pct) };
   }
 
-  var api = { priceFor: priceFor, opening: opening, compsFor: compsFor, cashIn: cashIn, bankAsks: bankAsks, withPrice: withPrice, hardPerUnit: hardToPrice, check: check, runCase: runCase, run: run, returnOf: returnOf, valueToday: valueToday, verdictOf: verdictOf, checkOf: checkOf, lastClosing: lastClosing };
+  var api = { fund: fund, limit: limit, priceFor: priceFor, opening: opening, compsFor: compsFor, cashIn: cashIn, bankAsks: bankAsks, withPrice: withPrice, hardPerUnit: hardToPrice, check: check, runCase: runCase, run: run, returnOf: returnOf, valueToday: valueToday, verdictOf: verdictOf, checkOf: checkOf, lastClosing: lastClosing };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetDeal = api;
-})(typeof self !== "undefined" ? self : this);
+})(typeof window !== "undefined" ? window : globalThis);

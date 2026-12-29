@@ -8,6 +8,7 @@
    kase      { price_change, hard_add, cost_scale, months }  */
 (function (root) {
   "use strict";
+  var Core = typeof module !== "undefined" && module.exports ? require("./core.js") : root.BudgetCore;
   var LOAN_GROUPS = ["hard", "soft", "contingency"], OWNER_GROUPS = ["acquisition", "predev"];
 
   function CaseError(message) { this.message = message; this.caseError = true; }
@@ -149,7 +150,10 @@
       closing: closing, closing_owner: ownCall * closing,
       break_even: allCosts / (1 - pct), break_even_land: (allCosts + land) / (1 - pct),
       project_profit: sum(project),
-      flows: { owner: owner, partner: partner, project: project, calls: r.calls, draws: r.draws, interest: r.interest }
+      flows: { owner: owner, partner: partner, project: project, calls: r.calls, draws: r.draws, interest: r.interest },
+      /* each cost in the month it falls, for the cash flow by month */
+      by: { before: owned, hard: costs.hard.map(function (v, i) { return v + hard[i]; }), soft: costs.soft.map(function (v, i) { return v + costs.contingency[i] + (i > sale0 && i <= sale ? model.holding_month : 0); }),
+        over: zeros(n).map(function (v, i) { return i === now ? settings.cost_delta || 0 : 0; }), staging: zeros(n).map(function (v, i) { return i === listAt ? fixedSaleCost : 0; }) }
     };
   }
 
@@ -293,6 +297,51 @@
     return { settings: set, kase: { price_change: line.price_change || 0, hard_add: own + (line.hard_change || 0) * model.totals.hard, months: (line.months || 0) + typed.months, listing_months: typed.months } };
   }
 
+  /** The first and last month of a cost line: those of the money plan's line with the same budget, else the ones most lines of its group share. */
+  function monthsOf(model, group, cents) {
+    var mine = (model.lines || []).filter(function (l) { return l.group === group && !l.allowance; }), same = mine.filter(function (l) { return Math.round(l.amount * 100) === cents; }), count = {}, best = null;
+    function key(l) { return l.first + "-" + l.last; }
+    if (same.length && same.every(function (l) { return key(l) === key(same[0]); })) return [same[0].first, same[0].last];
+    mine.forEach(function (l) { count[key(l)] = (count[key(l)] || 0) + 1; if (!best || count[key(l)] > count[key(best)]) best = l; });
+    return best ? [best.first, best.last] : null;
+  }
+  /** Hard and soft costs by month with each line's change in its own months still to come. A line with none left lands in the current
+   *  month. Null when a cut is more than its months hold: it is then spread over the whole group, or refused there. */
+  function placed(costs, lines, now) {
+    var out = { hard: costs.hard, soft: costs.soft }, ok = true;
+    lines.forEach(function (l) {
+      if (!l.v || !ok) return;
+      var from = Math.max(now, l.first - 1), left = 0, m, add;
+      for (m = from + 1; m <= l.last; m++) left += Math.max(0, costs[l.g][m]);
+      if (l.v < 0 && -l.v > left + 0.005) { ok = false; return; }
+      add = left > 0 ? spreadChange(costs[l.g], l.v, from, l.last) : zeros(costs[l.g].length);
+      if (left <= 0) add[now] = l.v;
+      out[l.g] = out[l.g].map(function (v, i) { return v + add[i]; });
+    });
+    return ok && out.hard.concat(out.soft).every(function (v) { return v > -0.005; }) ? out : null;
+  }
+
+  /** The model, the settings and the case for one saved option of the pro-forma.
+   *  t      { price, rate, sale_pct, staging, land, months, adds: { hard, soft, other, lines } }: dollars and shares, adds against the
+   *         expected cost. lines: [{ g, v, first, last }], the same hard and soft adds by the months of each line
+   *  shock  { price, hard, months } of the downside or the upside
+   *  A cost typed into the option is part of the plan: it lands over its line's months still to come in proportion to the plan, and the base
+   *  interest is worked on it, as when the cost is changed in the workbook. The shock's hard cost keeps the workbook's shortcut on interest. */
+  function optionCase(model, settings, t, shock) {
+    var now = settings.now_month, end = model.months.construction_end, costs = Object.assign({}, model.costs), adds = t.adds || {}, k = shock || {}, held = null, ends;
+    var byLine = adds.lines ? placed(costs, adds.lines, now) : null;
+    if (byLine) Object.assign(costs, byLine);
+    else ["hard", "soft"].forEach(function (g) {
+      if (!adds[g]) return;
+      ends = g === "soft" ? model.sale.month : end;
+      held = spreadChange(costs[g], adds[g], now, ends);
+      costs[g] = costs[g].map(function (v, i) { return v + held[i]; });
+    });
+    var mod = Object.assign({}, model, { costs: costs, totals: Object.assign({}, model.totals, { hard: model.totals.hard + (adds.hard || 0) }) });
+    var set = Object.assign({}, settings, { price: t.price, loan_rate: t.rate, cost_of_sale_pct: t.sale_pct, fixed_cost_of_sale: t.staging, land_value: t.land, cost_delta: (settings.cost_delta || 0) + (adds.other || 0) });
+    return { model: mod, settings: set, kase: { price_change: k.price || 0, hard_add: (k.hard || 0) * mod.totals.hard, months: t.months + (k.months || 0), listing_months: t.months } };
+  }
+
   /** What the owner has to bring: what stayed in when the loan closed, plus calls before the sale, plus cash at closing. Whole cents. */
   function equityOf(result, leftIn) {
     var more = result.calls_owner + result.closing_owner;
@@ -365,8 +414,8 @@
   function checkPrice(text, cfg) {
     var t = String(text === null || text === undefined ? "" : text).replace(/[$,\s]/g, "");
     if (t === "") return { ok: false, why: "Type a sale price." };
-    var short = /^(\d+(?:\.\d+)?)([km])$/i.exec(t), v;                           // 950k and 1.1M are read as typed in full
-    if (short) v = Math.round(parseFloat(short[1]) * (short[2].toLowerCase() === "m" ? 1e8 : 1e5)) / 100;
+    var short = Core.shortAmount(t), v;                                          // 950k and 1.1M are read as typed in full
+    if (short !== null) v = short;
     else if (!/^\d+(\.\d{1,2})?$/.test(t)) return { ok: false, why: "That is not a price. Use digits, like 1100000 or 1.1M." };
     else v = parseFloat(t);
     if (v < cfg.price_box.min || v > cfg.price_box.max) return { ok: false, why: "A sale price has to be between $" + cfg.price_box.min.toLocaleString("en-US") + " and $" + cfg.price_box.max.toLocaleString("en-US") + "." };
@@ -389,7 +438,7 @@
     return out;
   }
 
-  var api = { typedCase: typedCase, equityOf: equityOf, priceAxis: priceAxis, hardAxis: hardAxis, moves: moves, saleMoney: saleMoney, atRate: atRate, roundCents: roundCents, monthOf: monthOf, spreadChange: spreadChange, baseInterest: baseInterest, caseOf: caseOf, runCase: runCase, shown: shown,
+  var api = { typedCase: typedCase, optionCase: optionCase, monthsOf: monthsOf, equityOf: equityOf, priceAxis: priceAxis, hardAxis: hardAxis, moves: moves, saleMoney: saleMoney, atRate: atRate, roundCents: roundCents, monthOf: monthOf, spreadChange: spreadChange, baseInterest: baseInterest, caseOf: caseOf, runCase: runCase, shown: shown,
     xnpv: xnpv, xirr: xirr, results: results, grid: grid, checkPrice: checkPrice, monthsLater: monthsLater, disagreements: disagreements, CaseError: CaseError };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetProforma = api;

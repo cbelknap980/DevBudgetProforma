@@ -203,7 +203,21 @@
   /** A date as "Mar 5", for a chart axis or a tight column. */
   function shortDate(iso) { return iso ? MONTHS[parseInt(iso.slice(5, 7), 10) - 1] + " " + parseInt(iso.slice(8, 10), 10) : ""; }
 
-  var api = { money: money, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, axisLabels: axisLabels, sortBy: sortBy, change: change,
+  /** An amount typed short, "950k" or "2.1M", in full. Null for any other text, a plain number included. */
+  function shortAmount(text) {
+    var m = /^(\d+\.?\d*|\.\d+)([km])$/i.exec(String(text).replace(/[$,\s]/g, ""));
+    return m ? Math.round(parseFloat(m[1]) * (m[2].toLowerCase() === "m" ? 1e8 : 1e5)) / 100 : null;
+  }
+  /** A percent typed as a share: 0.075 in a percent box is 0.075%, and 7.5% was meant. Says so, or null when the value is fine.
+   *  value and least are shares. least comes from the rules file: the smallest real value for that input. Zero is a real value. */
+  function typedAsShare(value, least) {
+    var v = Math.abs(value);
+    if (!least || !v || v >= least - 1e-12) return null;
+    var typed = +(value * 100).toFixed(6);
+    return typed + " here means " + typed + "%. For " + +(value * 10000).toFixed(4) + "%, type " + +(value * 10000).toFixed(4) + ".";
+  }
+
+  var api = { shortAmount: shortAmount, typedAsShare: typedAsShare, money: money, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, axisLabels: axisLabels, sortBy: sortBy, change: change,
     parseMoney: parseMoney, roundCents: roundCents, wholeCents: wholeCents, ageDays: ageDays, search: search, usDate: usDate, monthName: monthName, shortDate: shortDate,
     percent: percent, plural: plural, sourceProblem: sourceProblem, dataProblem: dataProblem, indexProblem: indexProblem, tabsFor: tabsFor, fill: fill, DATA_SCHEMA: 2 };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
