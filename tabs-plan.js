@@ -122,7 +122,7 @@
         el("td", { class: "num" }, g.cost ? money(g.whole === null ? null : g.whole * 100, g.total) : null), el("td", { class: "num mut", text: g.cost && !timing && g.whole !== null ? perSfText(g.total, o.sf) : "" }), el("td", { class: "num mut", text: timing || g.share === undefined || !isFinite(g.share) ? "" : C.percent(g.share, 1) })));
       if (!on) { (g.lines || g.fields).forEach(function (l) { if (st.bad && st.bad[l.id]) st.open["g:" + g.key] = true; }); if (!st.open["g:" + g.key]) return; }
       (g.fields || []).forEach(function (f) {
-        rows.push(el("tr", { class: "ln", "data-field": f.id }, el("td", null, el("label", { for: f.id, text: f.label }), mark(f.note)), el("td", { class: "cin" }, f.pick ? select(ctx, f) : V.box(ctx, f)), el("td", { class: "per" }, f.per ? perSelect(f) : f.unit || ""), el("td", { colspan: "4", class: "says", id: "says-" + f.id }, f.says || "")));
+        rows.push(el("tr", { class: "ln" + askRow(f.note), "data-field": f.id }, el("td", null, el("label", { for: f.id, text: f.label }), mark(f.note)), el("td", { class: "cin" }, f.pick ? select(ctx, f) : V.box(ctx, f)), el("td", { class: "per" }, f.per ? perSelect(f) : f.unit || ""), el("td", { colspan: "4", class: "says", id: "says-" + f.id }, f.says || "")));
         U.add({ appendChild: function (x) { rows.push(x); } }, whyRow(ctx, f.id, SPAN));
       });
       if (g.cost) {
@@ -141,7 +141,10 @@
   document.addEventListener("scroll", function (e) { if (e.target.classList && e.target.classList.contains("main")) document.body.classList.toggle("down", e.target.scrollTop > 260); }, true);
   /** Where a number came from, on hover: est for an estimate or a placeholder, src for a number with a source. */
   var FAR = /not counted until typed/i;
-  function mark(note) { return note ? el("span", { class: "nmark", title: note, text: !/^(placeholder|estimate)/i.test(note) && /\bactual\b|agreed|signed/i.test(note) ? "src" : FAR.test(note) ? "not counted" : "est" }) : null; }
+  function kindOf(note) { return !note ? "" : !/^(placeholder|estimate)/i.test(note) && /\bactual\b|agreed|signed/i.test(note) ? "src" : FAR.test(note) ? "not counted" : "est"; }
+  function mark(note) { return note ? el("span", { class: "nmark" + (kindOf(note) === "src" ? "" : " asks"), title: note, text: kindOf(note) }) : null; }
+  /** The look of a row's boxes: an input that rests on an estimate, or on nothing yet, is in question. */
+  function askRow(note) { return note && kindOf(note) !== "src" ? " asks" : ""; }
   var PER = { total: "$", sf: "$/SF", unit: "$/unit", pct: "%", month: "$/month", unsold: "$/unit/month" };
   function perSelect(f) {
     if (!f.pers || f.pers.length < 2) return el("span", { class: "unit", text: f.perText || PER[f.per] || "" });
@@ -153,7 +156,7 @@
     return el("td", { class: "lname" + (l.setName && FAR.test(l.note || "") ? " far" : "") }, inner, mark(l.note), l.tag || null, l.drop ? el("button", { type: "button", class: "icon drop", title: "Remove line", "aria-label": "Remove " + l.name, onclick: l.drop }, "\u00d7") : null);
   }
   function costRow(ctx, l, o) {
-    return el("tr", { class: "ln" + (l.off ? " off" : ""), "data-line": l.id }, nameCell(ctx, l),
+    return el("tr", { class: "ln" + (l.off ? " off" : "") + askRow(l.note), "data-line": l.id }, nameCell(ctx, l),
       el("td", { class: "cin" }, l.set ? V.box(ctx, l) : el("span", { class: "fixed", text: l.shown || "" })), el("td", { class: "per", colspan: "2" }, l.set ? perSelect(l) : l.perText || ""),
       el("td", { class: "num" }, l.off ? el("span", { class: "mut", text: l.off }) : money(l.whole === null ? null : l.whole * 100, l.total)), el("td", { class: "num mut", text: l.off || l.whole === null ? "" : perSfText(l.total, o.sf) }), el("td", { class: "num mut", text: l.off || l.whole === null || !o.cost || l.share === false ? "" : C.percent(l.total / o.cost, 1) }));
   }
@@ -182,11 +185,13 @@
     else text = String(v);
     return { text: text, bad: bad, tip: tip };
   };
+  /** The rows that read as key numbers. */
+  var KEYROW = { profit: 1, loan: 1 };
   V.table = function (ctx, id, rows, cfg) {
     return el("table", { class: "res", id: id }, el("tbody", null, rows.filter(Boolean).map(function (r) {
       if (r.head) return el("tr", { class: "head" }, el("td", { colspan: "2", text: r.head }));
       var s = V.show(r, cfg);
-      return el("tr", { "data-row": r.key, class: r.strong ? "strong" : null }, el("td", null, r.label, r.sub ? el("span", { class: "rsub", text: r.sub }) : null), el("td", { class: "num" + (s.bad ? " badt" : ""), title: s.tip, text: s.text }));
+      return el("tr", { "data-row": r.key, class: KEYROW[r.key] ? "strong keyrow" : r.strong ? "strong" : null }, el("td", null, r.label, r.sub ? el("span", { class: "rsub", text: r.sub }) : null), el("td", { class: "num" + (s.bad ? " badt" : ""), title: s.tip, text: s.text }));
     })));
   };
   /** A downside typed the wrong way round: 5% on the price is a higher price. */

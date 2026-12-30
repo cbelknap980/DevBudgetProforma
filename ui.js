@@ -262,11 +262,12 @@
     return el("span", { class: "tag " + KIND[t.kind], "data-t": say, "data-kind": t.kind, tabindex: "0", text: t.kind === "record" || t.kind === "plan" ? t.source : t.kind === "calculated" ? "Calculated" : "Estimate" });
   }
   function tagFor(key) { var I = U.ctx.data.insight, all = I ? I.tags : U.ctx.data.tags; return all && all[key] ? tag(all[key]) : null; }
-  /** One number of the band at the top of a tab. o: { id, label, tag, value, title, tone, second, sub, big } */
+  /** One number of the band at the top of a tab. big or lead: a key number. asks: in question. more: the rest of the line under it, on hover.
+   *  o: { id, label, tag, value, title, tone, second, sub, more, big, lead, asks } */
   function key(o) {
-    return el("div", { class: "key", id: o.id ? "key-" + o.id : null }, el("div", { class: "k" }, el("span", { text: o.label }), o.tag || null),
+    return el("div", { class: "key" + (o.big || o.lead ? " lead" : "") + (o.asks ? " asks" : ""), id: o.id ? "key-" + o.id : null }, el("div", { class: "k" }, el("span", { text: o.label }), o.tag || null),
       el("div", { class: "v" + (o.big ? " big" : "") + (o.tone ? " " + o.tone : "") }, el("span", { class: "vv", title: o.title || null }, o.value), o.second || null),
-      el("div", { class: "ks" }, o.sub || null));
+      el("div", { class: "ks", title: o.more || null }, o.sub || null));
   }
   function band(keys, cls) { return el("section", { class: "card band" + (cls ? " " + cls : "") }, keys); }
   /** Whether a folded part is open is remembered while the page is open. Opening one draws nothing else again. */
@@ -277,17 +278,23 @@
     d.addEventListener("toggle", function () { open["f:" + id] = d.open; if (d.open && !drawn) { draw(); window.BudgetCharts.drawAll(d); } });
     return d;
   }
-  /** The folded How this works of a card. Its words are in the rules (views.json, cards). */
+  /** The folded How this works of a card, a ? in its top corner. Its words are in the rules (views.json, cards). */
   function howFold(id, more) {
     var text = ((U.ctx.data.views || {}).cards || {})[id];
-    return fold("how-" + id, "How this works", [text ? el("p", { text: text }) : el("p", { text: "The words for this card come with the next refresh." }), more || null], "how");
+    return fold("how-" + id, "How this works", [text ? el("p", { text: text }) : el("p", { text: "The words for this card come with the next refresh." }), more || null], "how q");
   }
-  /** A card: a title that says what it shows, its tags, a corner, what it holds, and How this works. o: { title, tag, corner, cls, howMore } */
+  /** A card: a title that says what it shows, its tags, a corner, How this works, and what it holds. shut: the card starts closed and
+   *  shows this beside its title. o: { title, tag, corner, cls, howMore, shut } */
   function box(id, o) {
-    var c = el("section", { class: "card" + (o.cls ? " " + o.cls : ""), "data-card": id, id: o.id || null },
-      el("div", { class: "hd" }, el("h2", { text: o.title }), o.tag || null, o.corner ? el("div", { class: "sp" }, o.corner) : null));
+    var open = U.ctx.state.open, shut = o.shut !== undefined, head = [el("h2", { text: o.title }), o.tag || null, shut ? el("span", { class: "sum" }, o.shut) : null];
+    var c = el(shut ? "details" : "section", { class: "card" + (shut ? " shut" : "") + (o.cls ? " " + o.cls : ""), "data-card": id, id: o.id || null },
+      el(shut ? "summary" : "div", { class: "hd" }, head, !shut && o.corner ? el("div", { class: "sp" }, o.corner) : null), howFold(id, o.howMore));
+    if (shut) {
+      if (o.corner) add(c, el("div", { class: "cardbar" }, o.corner));
+      if (open["c:" + id]) c.open = true;
+      c.addEventListener("toggle", function (e) { if (e.target === c) { open["c:" + id] = c.open; if (c.open) window.BudgetCharts.drawAll(c); } });
+    }
     for (var i = 2; i < arguments.length; i++) add(c, arguments[i]);
-    add(c, howFold(id, o.howMore));
     return c;
   }
   /** A row of a list with a label in front: what it is, then a line under it. */

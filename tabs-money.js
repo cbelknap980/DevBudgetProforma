@@ -70,8 +70,9 @@
         sub: [el("b", { class: t.vac < 0 ? "badt" : t.vac > 0 ? "goodt" : null, text: overBy(-t.vac) }), t.vac ? " the " : ", ", U.usdOf(t.b * 100, h.budget), " budget (BAC)"] }),
       U.key({ id: "etc", label: "Left to spend, ETC", tag: U.tagFor("etc"), value: U.dollarsOf(t.etc), title: U.exact(h.left), sub: [U.usdOf(t.p * 100, h.paid), " paid, " + C.percent(h.paid / h.budget, 0) + " of budget"] }),
       n ? U.key({ id: "interest", label: "Interest paid", tag: U.tagFor("interest_paid"), value: U.usdPlain(n.charged), title: U.exact(n.charged),
-        sub: (n.unconfirmed ? parts(n.confirmed) + " on the bank's report, " + parts(n.unconfirmed) + " looks like interest but is on no statement. " : "All of it is on the bank's report. ") + usd(n.forecast) + " forecast at " + C.percent(n.rate, 2) + (n.rate_est ? ", a placeholder rate" : "") }) : U.key({ id: "interest", label: "Interest paid", value: "\u2013", sub: "After the next refresh" }),
-      S ? U.key({ id: "savings", label: "Possible savings", tag: U.tagFor("savings"), value: U.usdPlain(S.possible), title: U.exact(S.possible), tone: S.possible ? "goodt" : "", sub: savingsWords(S) }) : U.key({ id: "savings", label: "Possible savings", value: "\u2013", sub: I ? "No savings file is loaded" : "After the next refresh" }),
+        sub: n.unconfirmed ? parts(n.unconfirmed) + " of it is on no statement" : "All of it is on the bank's report",
+        more: (n.unconfirmed ? parts(n.confirmed) + " on the bank's report, " + parts(n.unconfirmed) + " looks like interest but is on no statement. " : "All of it is on the bank's report. ") + usd(n.forecast) + " forecast at " + C.percent(n.rate, 2) + (n.rate_est ? ", a placeholder rate" : "") }) : U.key({ id: "interest", label: "Interest paid", value: "\u2013", sub: "After the next refresh" }),
+      S ? U.key({ id: "savings", label: "Possible savings", tag: U.tagFor("savings"), value: U.usdPlain(S.possible), title: U.exact(S.possible), asks: S.possible > 0, sub: [usd(S.confirmed) + " confirmed. ", S.possible ? U.button("See the " + C.plural(S.rows.length, "item", "items"), function () { ctx.state.open["c:savings"] = true; ctx.go("risks"); }, "link") : null], more: savingsWords(S) }) : U.key({ id: "savings", label: "Possible savings", value: "\u2013", sub: I ? "No savings file is loaded" : "After the next refresh" }),
       U.key({ id: "finish", label: "Finish", tag: U.tagFor("finish"), value: C.usDate(s.newest.finish), tone: sl.neg ? "badt" : "", sub: (s.plan_only ? U.days(s.days_left, "working day", "working days") + " left, counted from " + T.md(D.meta.as_of) + ". " : sl.big + ". ") + (weeks >= 2 ? "Schedule is " + weeks + " weeks old" : "Schedule of " + C.usDate(s.newest.date)) }),
       T.profitKey ? T.profitKey(ctx) : null]);
   }
@@ -112,7 +113,7 @@
     }));
   }
 
-  // ---------------------------------------------------------------- needs you, shared by Overview and Risks and actions
+  // ---------------------------------------------------------------- needs you, on Risks and actions, with its count on the tab
   T.needs = function (ctx) { return L.needsYou(L.newsOf(ctx.data), ctx.checks, ctx.done(), ctx.today()); };
   T.mark = function (ctx, item, on) {
     var id = item.id, was = ctx.done()[id];
@@ -120,22 +121,20 @@
     if (on) ctx.offerUndo("Marked done: " + item.text + ".", function () { ctx.mutate(function (s) { var p = s.done[ctx.data.id] || {}; if (was) p[id] = was; else delete p[id]; return s; }); });
     ctx.render();
   };
-  T.needRow = function (ctx, n, short) {
-    var label = { overdue: "Overdue", fix: "Fix", chase: "Chase", input: "Input needed" }[n.kind] || T.md(n.due), tone = n.kind === "input" ? "est" : n.kind === "dated" ? (n.state === "soon" ? "soon" : "") : "due";
+  T.needRow = function (ctx, n) {
+    var label = { overdue: "Overdue", fix: "Fix", chase: "Chase", input: "Input needed" }[n.kind] || T.md(n.due), tone = n.kind === "input" ? "asks" : n.kind === "dated" ? (n.state === "soon" ? "soon" : "") : "due";
     var sub = n.kind === "overdue" ? "Due " + T.md(n.due) + ". No answer found. " + (n.detail || "") : n.kind === "fix" ? n.detail : n.detail || "";
     var end = n.check ? (ctx.tabOf(n.check.tab) ? U.tabLink("Open " + ctx.tabLabel(n.check.tab), n.check.tab, "link end") : null)
       : U.button("Mark done", function () { T.mark(ctx, n, true); }, "link end markdone", "Kept in this browser. Can be undone.");
-    var row = U.act(tone, label, n.text, sub ? el("span", { title: short ? sub : null, text: sub }) : null, end);
+    var row = U.act(tone, label, n.text, sub || null, end);
     row.setAttribute("data-need", n.id); row.setAttribute("data-kind", n.kind);
-    if (!short && n.source) U.add(row.lastChild, el("div", { class: "src", text: n.source }));
+    if (n.source) U.add(row.lastChild, el("div", { class: "src", text: n.source }));
     return row;
   };
   T.md = function (iso) { return iso ? parseInt(iso.slice(5, 7), 10) + "/" + parseInt(iso.slice(8, 10), 10) : ""; };
 
   T.overview = function (ctx) {
-    var needs = T.needs(ctx), max = 6;
-    var card = U.box("needs", { title: "Needs you", cls: "needs short", corner: needs.length > max ? U.tabLink("Next " + max + " of " + needs.length, "risks") : null }, needs.length ? needs.slice(0, max).map(function (n) { return T.needRow(ctx, n, true); }) : U.note("Nothing is waiting on you."));
-    return [strip(ctx), keys(ctx), el("div", { class: "row3" }, spendingCard(ctx), groupsCard(ctx), card), el("div", { class: "row21" }, T.phaseCard(ctx, true), T.saleCard ? T.saleCard(ctx) : null), changedLine(ctx)];
+    return [keys(ctx), el("div", { class: "row21" }, spendingCard(ctx), groupsCard(ctx)), el("div", { class: "row21" }, T.phaseCard(ctx, true), T.saleCard ? T.saleCard(ctx) : null), changedLine(ctx), strip(ctx)];
   };
 
   // ---------------------------------------------------------------- budget
@@ -248,8 +247,8 @@
         U.key({ id: "eac", label: "EAC, expected final cost", tag: U.tagFor("eac"), value: U.dollarsOf(t.e), title: U.exact(h.expected), sub: "Paid plus what is left" })], "five"),
       U.box("budget", { title: "The whole budget, with " + (ctx.W.contract_name || ctx.N.builder + "'s contract") + " inside it", tag: U.tagFor("eac"), corner: [el("span", { class: "sm mut", text: "The tagged rows are the " + U.plain(usd(D.contract.totals.revised)) + " contract" }), " ",
         U.button(anyOpen ? "Close all" : "Open all", function () { keysOf.forEach(function (k) { open[k] = !anyOpen; }); ctx.render(); }, "btn small", null)] }, treeTable(ctx, root)),
-      U.box("contract", { title: "The contract by itself", tag: U.tagFor("contract") }, U.fold("contract-table", "Contract amounts, billed and left to bill, by division", function () { return contractTable(ctx); })),
-      deposits.length ? U.box("deposits", { title: "Deposits that come back", tag: U.tagFor("deposits") },
+      U.box("contract", { title: "The contract by itself", cls: "ref", tag: U.tagFor("contract") }, U.fold("contract-table", "Contract amounts, billed and left to bill, by division", function () { return contractTable(ctx); })),
+      deposits.length ? U.box("deposits", { title: "Deposits that come back", cls: "ref", tag: U.tagFor("deposits") },
         U.table("tight", [th("Held by"), th("Paid", true), th("Paid on", false, null, "date"), th("Kept so far", true), th("Expected to be kept", true), th("Comes back", true), th("Release date", false, null, "date"), th("Terms")],
           deposits.map(function (d) {
             return el("tr", { "data-deposit": d.row }, td(d.holder), num(d.amount), U.dateTd(d.paid_on), num(d.kept_so_far), num(d.kept_expected), num(d.comes_back),
@@ -315,8 +314,9 @@
   }
   function registerCard(ctx) {
     var L2 = ctx.data.loan, reg = L2.register, sum = reg.reduce(function (a, r) { return a + r.v; }, 0), names = { draw: "Draw", interest: "Interest" };
-    return U.box("register", { title: "Everything the loan has paid", tag: U.tagFor("register") }, U.table("tight", [th("Date", false, null, "date"), th("What"), th("Amount", true), th("Note")], reg.map(function (r) {
-      return el("tr", null, U.dateTd(r.d), el("td", null, names[r.kind] || "Looks like interest", names[r.kind] ? null : el("span", { class: "tag soon", text: "Not on a statement yet" })), num(r.v), td(r.n, "quiet"));
+    var loose = reg.filter(function (r) { return !names[r.kind]; }).length;
+    return U.box("register", { title: "Everything the loan has paid", tag: U.tagFor("register"), shut: [C.plural(reg.length, "charge", "charges"), loose ? el("span", { class: "minipill est", text: loose + " not on a statement yet" }) : null] }, U.table("tight", [th("Date", false, null, "date"), th("What"), th("Amount", true), th("Note")], reg.map(function (r) {
+      return el("tr", null, U.dateTd(r.d), el("td", null, names[r.kind] || "Looks like interest", names[r.kind] ? null : el("span", { class: "tag asks", text: "Not on a statement yet" })), num(r.v), td(r.n, "quiet"));
     }).concat([el("tr", { class: "total" }, td(sum === L2.balance ? "Loan balance" : "In all"), td(""), num(sum), td(""))]), "register"));
   }
   function bankLines(ctx) {
@@ -327,7 +327,7 @@
     });
     D.budget.groups.forEach(function (g) { g.rows.forEach(function (r) { if (r.bank_why && r.left > 0) offLine.push(r); }); });
     var moves = Ln.contingency.moves, moved = moves.reduce(function (a, m) { return a + m.v; }, 0);
-    return U.box("bank_lines", { title: "Every bank line, and moves out of contingency", tag: U.tagFor("bank_lines") },
+    return U.box("bank_lines", { title: "Every bank line, and moves out of contingency", cls: "ref", tag: U.tagFor("bank_lines") },
       U.fold("bank-lines", "Bank budget, funded, left and what is left to pay, line by line", function () { return [
         U.table("loanlines", [th("Bank line"), th("Bank budget", true), th("Funded", true), th("Left on the bank's line", true), th("Left to pay on it", true, "Left to pay on the contract lines and budget rows that draw on this bank line: expected cost at completion less paid."),
           th("Cover", true, "Left on the bank's line less left to pay on it. A minus means the line is short.", "signed"), th("Funded of budget", true)], rows, "loan", false, { ids: [[2, 3, 1], [4, 5, 3]] }),

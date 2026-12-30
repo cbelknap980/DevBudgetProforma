@@ -247,7 +247,7 @@
       el("div", { class: "side" },
         el("div", { class: "stack" }, U.box("schedule", { title: title, corner: U.toggle([["all", "Full schedule"], ["near", "Next 3 weeks"]], view, function (k) { st.schedView = k; ctx.render(); }, "How much of the schedule") },
           el("div", { class: "keyline" }, key(ctx), view === "all" ? el("span", { class: "sm mut", text: "Click a phase to open it" }) : null), gantt(ctx, { near: view === "near" }), tieChart(ctx)),
-          U.box("schedule_detail", { title: "The detail behind the schedule", tag: U.tagFor("schedule_money") },
+          U.box("schedule_detail", { title: "The detail behind the schedule", cls: "ref", tag: U.tagFor("schedule_money") },
           U.fold("sched-lines", "Line by line: " + s.lines.length + " lines, their subs and dates", function () { return linesCard(ctx); }),
           U.fold("sched-money", "The schedule against the money plan, and what one more month costs", function () { return moneyPlanCard(ctx); }),
           U.fold("sched-monthly", "Planned spend against paid, month by month", function () { return monthlyPart(ctx); }),

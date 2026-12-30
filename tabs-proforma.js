@@ -85,7 +85,7 @@
   function landAt(pf) { return "land at " + U.usdPlain(pf.land.value); }
   T.profitKey = function (ctx) {
     var pf = ctx.data.proforma, price = T.saleModel(ctx).price;
-    return U.key({ id: "profit", label: "Your profit at " + U.usdPlain(price.cents), tag: U.tagFor("profit"), value: amount(mine(ctx, price.cents, "base", "at_cost"), "base", "at_cost"),
+    return U.key({ id: "profit", lead: true, label: "Your profit at " + U.usdPlain(price.cents), tag: U.tagFor("profit"), value: amount(mine(ctx, price.cents, "base", "at_cost"), "base", "at_cost"),
       second: el("span", { class: "d" }, amount(mine(ctx, price.cents, "downside", "at_cost"), "downside", "at_cost")),
       sub: ["Base, then downside. With " + landAt(pf) + ": ", amount(mine(ctx, price.cents, "base", "at_market"), "base", "at_market"), " and ", amount(mine(ctx, price.cents, "downside", "at_market"), "downside", "at_market")] });
   };
