@@ -31,10 +31,11 @@
     var s = ctx.data.schedule, today = ctx.today(), open = ctx.state.open, nd = nearDays(ctx), list = phasesOf(ctx);
     if (!list.length) return U.note("No schedule lines to show.");
     if (o.near) list = list.map(function (p) { return Object.assign({}, p, { lines: p.lines.filter(function (l) { return L.near(l, today, nd); }) }); }).filter(function (p) { return p.lines.length; });
-    var a = Infinity, b = -Infinity;
+    var a = Infinity, b = -Infinity, sale = o.near || !T.sale ? null : T.sale(ctx);
     if (o.near) { a = day(today) - 1; b = day(today) + nd; }
     else phasesOf(ctx).forEach(function (p) { a = Math.min(a, day(p.start)); b = Math.max(b, day(p.finish) + 1); p.lines.forEach(function (l) { if (l.plan_finish) b = Math.max(b, day(l.plan_finish) + 1); if (l.plan_start) a = Math.min(a, day(l.plan_start)); }); });
-    if (!o.near) { a -= 4; b += 6; }
+    if (sale) b = Math.max(b, day(sale.date) + 1);
+    if (!o.near) { a -= 4; b += Math.max(6, (b - a) * 0.045); }
     function at(d) { return Math.max(0, Math.min(100, (d - a) / (b - a) * 100)); }
     function bar(cls, from, to, tip) { var l = at(day(from)), r = at(day(to) + 1); return el("div", { class: "bk " + cls, style: "left:" + l.toFixed(3) + "%;width:" + Math.max(0.45, r - l).toFixed(3) + "%", "data-t": tip }); }
     var rows = [];
@@ -52,6 +53,8 @@
           el("div", { class: "tr" }, moved ? bar("was", l.plan_start, l.plan_finish, "Plan: " + C.usDate(l.plan_start) + " to " + C.usDate(l.plan_finish)) : null, bar(st + (l.late ? " late" : ""), x, y, tip))));
       });
     });
+    if (sale) rows.push(el("div", { class: "row salerow", id: "sale-row" }, el("div", { class: "nm" }, el("span", { class: "nt b", text: "Listed to sold" }), el("span", { class: "c", text: (sale.listing ? C.usDate(sale.listing) + " to " : "") + C.usDate(sale.date) })), el("div", { class: "tr" }, sale.listing ? bar("market", sale.listing, sale.date, "Listed to sold\n" + C.usDate(sale.listing) + " to " + C.usDate(sale.date) + (sale.months ? "\nThe money plan sells " + C.usDate(sale.plan) : "\nThe money plan's dates")) : null,
+      el("span", { class: "saleflag", style: "right:calc(" + (100 - at(day(sale.listing || sale.date) + (sale.listing ? 0 : 1))).toFixed(3) + "% + 4px)", text: "Sale " + C.usDate(sale.date) }))));
     var ds = L.decisions(L.newsOf(ctx.data).decisions, ctx.done(), today).filter(function (d) { return d.state !== "done" && (!o.near || (day(d.due) >= a && day(d.due) < b)); });
     if (ds.length) rows.push(el("div", { class: "row dues" }, el("div", { class: "nm" }, el("span", { class: "nt b", text: "Decisions due" })), el("div", { class: "tr" }, ds.map(function (d) {
       return el("span", { class: "dm" + (d.state === "overdue" ? " late" : ""), tabindex: "0", style: "left:" + at(day(d.due) + 0.5).toFixed(2) + "%", "data-t": d.text + "\nDue " + C.usDate(d.due) + (d.state === "overdue" ? ", no answer found" : "") + (d.detail ? "\n" + d.detail : "") });
@@ -66,11 +69,11 @@
     }
     var now = day(today);
     return el("div", { class: "g" + (o.near ? " near" : "") }, el("div", { class: "grid" }, ticks.map(function (t) { return [el("i", { style: "left:" + at(t[0]).toFixed(2) + "%" }), el("b", { style: "left:" + at(t[0]).toFixed(2) + "%", text: t[1] })]; }),
-      now >= a && now <= b ? el("u", { style: "left:" + at(now + 0.5).toFixed(2) + "%" }) : null), rows);
+      now >= a && now <= b ? el("u", { style: "left:" + at(now + 0.5).toFixed(2) + "%" }) : null, sale ? el("s", { style: "left:" + at(day(sale.date) + 1).toFixed(3) + "%" }) : null), rows);
   }
-  function key(ctx) {
+  function key(ctx, near) {
     var s = ctx.data.schedule;
-    return U.legend([["done", "Done"], ["unconfirmed", "Should be done, not confirmed"], ["now", "Planned for now"], ["ahead", "Ahead"], s.plan_only ? null : ["was", "The plan"], ["dia", "Decision due"], ["dia late", "Overdue"]]);
+    return U.legend([["done", "Done"], ["unconfirmed", "Should be done, not confirmed"], ["now", "Planned for now"], ["ahead", "Ahead"], s.plan_only ? null : ["was", "The plan"], near ? null : ["market", "Listed to sold"], ["dia", "Decision due"], ["dia late", "Overdue"]]);
   }
   /** Overview's schedule: the phases, and what is planned for now. */
   T.phaseCard = function (ctx) {
@@ -181,7 +184,7 @@
         el("tr", null, td("Sale"), U.dateTd(m.sale), td(gap(m.gaps.sale), m.gaps.sale > 0 ? "over" : ""))], "money-plan"),
       U.facts([["Months later, by calendar month", m.months_later === 0 ? "0: the schedule finishes no later than the money plan" : String(m.months_later), "The months by which the month of the schedule's finish falls after the month of the money plan's construction end."],
         ["One more month costs", [el("span", { id: "month-cost" }, usd(m.month_cost)), m.rate_placeholder ? U.estMark("The loan rate is a placeholder until a bank statement gives the real one.", "placeholder rate") : null], "One month of interest on the full loan at the rate in the inputs, plus the monthly holding cost."]], "row"),
-      U.tabLink("Try a later sale on Pro-forma", "proforma"), " ", U.how("Schedule against the money plan")];
+      U.tabLink("The sale date on Pro-forma", "proforma"), " ", U.how("Schedule against the money plan")];
   }
 
   /** Payments dated before the money plan's first month: how many, their total, and where they sit. */
@@ -232,6 +235,19 @@
     ];
   }
 
+  /** The sale date, typed here or on Pro-forma: one setting of the option on screen. What a later date costs stands under it. */
+  function saleKey(ctx) {
+    var s = T.sale && T.sale(ctx), after, early;
+    if (!s) return null;
+    after = s.after;
+    early = after < 0 ? [el("b", { class: "badt", id: "sale-early", text: U.days(-after, "day", "days") + " before the finish. " }), s.fits > s.months ? [U.button("Use the schedule, +" + s.fits, function () { s.set(s.fits); ctx.render(); }, "link", "The newest schedule finishes " + U.days(s.fits, "month", "months") + " after the money plan's construction end."), ". "] : null] : null;
+    var box = el("select", { class: "cellin", id: "sale-date", "data-f": "sale-date", "aria-label": "Sale date", onchange: function (e) { s.set(e.target.value); ctx.render(); } }, s.list.map(function (p) { var o = el("option", { value: p[0], text: p[1] }); if (p[0] === String(s.months)) o.selected = true; return o; }));
+    var name = s.many ? [T.plan.dot(s.tone), s.option + ". "] : null;
+    return el("div", { class: "key saledate", id: "key-sale" }, el("div", { class: "k" }, el("label", { for: "sale-date", text: "Sale date" }), el("span", { class: "tag inp", text: "Input" })), el("div", { class: "v" }, box),
+      el("div", { class: "ks" }, name, early, !s.months ? "The money plan's date" + (after < 0 ? "" : ", " + U.days(after, "day", "days") + " after the finish")
+        : [U.days(s.months, "month", "months") + " past the money plan" + (after < 0 ? "" : ", " + U.days(after, "day", "days") + " after the finish") + ". ", s.later.why ? "No result: " + s.later.why + "." : ["Costs ", el("b", { id: "sale-cost", text: U.usdPlain(s.later.cost) }), ", your profit ", el("b", { id: "sale-profit", class: s.later.now < 0 ? "badt" : null, text: U.usdPlain(s.later.now) })]]));
+  }
+
   T.schedule = function (ctx) {
     var D = ctx.data, s = D.schedule, st = ctx.state, view = st.schedView || "all", sl = T.scheduleLead(ctx), W = ctx.W, p = D.previous;
     var was = !p ? null : s.plan_only ? U.was(s.days_left, p.headline.days_left, p.as_of, "count")
@@ -243,10 +259,10 @@
         U.key({ id: "finish", big: true, label: "Finish", tag: U.tagFor("finish"), value: C.usDate(s.newest.finish), tone: sl.neg ? "badt" : "", sub: sl.planOnly ? "The plan. No newer schedule is loaded" : "Against " + C.usDate(s.plan.finish) + " in the plan" }),
         U.key({ id: "days", label: s.plan_only ? "Working days left" : "Against the plan", tag: U.tagFor("days_left"), value: s.plan_only ? String(s.days_left) : sl.big, tone: sl.neg ? "badt" : "", sub: was || "Counted from the day after " + C.usDate(D.meta.as_of) }),
         U.key({ id: "time", label: "Time used", tag: U.tagFor("days_left"), value: C.percent(s.time_used, 0), sub: s.time_used_days + " of " + s.time_whole_days + " working days, to " + C.usDate(D.meta.as_of) }),
-        U.key({ id: "pct", label: "Percent done", tag: U.tagFor("finish"), value: note === null || note === undefined ? "\u2013" : note + "%", sub: ctx.N.builder + "'s own figure on the " + C.usDate(s.newest.date) + " schedule" + (inspected ? ". The bank's inspector had " + inspected.pct + "% on " + C.usDate(inspected.date) : "") })], "four"),
+        U.key({ id: "pct", label: "Percent done", tag: U.tagFor("finish"), value: note === null || note === undefined ? "\u2013" : note + "%", sub: ctx.N.builder + "'s own figure on the " + C.usDate(s.newest.date) + " schedule" + (inspected ? ". The bank's inspector had " + inspected.pct + "% on " + C.usDate(inspected.date) : "") }), saleKey(ctx)], "five"),
       el("div", { class: "side" },
         el("div", { class: "stack" }, U.box("schedule", { title: title, corner: U.toggle([["all", "Full schedule"], ["near", "Next 3 weeks"]], view, function (k) { st.schedView = k; ctx.render(); }, "How much of the schedule") },
-          el("div", { class: "keyline" }, key(ctx), view === "all" ? el("span", { class: "sm mut", text: "Click a phase to open it" }) : null), gantt(ctx, { near: view === "near" }), tieChart(ctx)),
+          el("div", { class: "keyline" }, key(ctx, view === "near"), view === "all" ? el("span", { class: "sm mut", text: "Click a phase to open it" }) : null), gantt(ctx, { near: view === "near" }), tieChart(ctx)),
           U.box("schedule_detail", { title: "The detail behind the schedule", cls: "ref", tag: U.tagFor("schedule_money") },
           U.fold("sched-lines", "Line by line: " + s.lines.length + " lines, their subs and dates", function () { return linesCard(ctx); }),
           U.fold("sched-money", "The schedule against the money plan, and what one more month costs", function () { return moneyPlanCard(ctx); }),

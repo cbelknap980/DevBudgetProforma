@@ -148,6 +148,12 @@
     return parseInt(iso.slice(5, 7), 10) + "/" + parseInt(iso.slice(8, 10), 10) + "/" + iso.slice(0, 4);
   }
 
+  /** The same day n months later, or the last day of a shorter month. */
+  function addMonths(iso, n) {
+    var y = +iso.slice(0, 4), m = +iso.slice(5, 7) - 1 + n, last = new Date(Date.UTC(y, m + 1, 0));
+    return new Date(Date.UTC(last.getUTCFullYear(), last.getUTCMonth(), Math.min(+iso.slice(8, 10), last.getUTCDate()))).toISOString().slice(0, 10);
+  }
+
   /** A share (0.208) as "20.8%". */
   function percent(fraction, digits) {
     if (fraction === null || fraction === undefined || !Number.isFinite(fraction)) return "not on file";
@@ -218,7 +224,7 @@
   }
 
   var api = { shortAmount: shortAmount, typedAsShare: typedAsShare, money: money, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, axisLabels: axisLabels, sortBy: sortBy, change: change,
-    parseMoney: parseMoney, roundCents: roundCents, wholeCents: wholeCents, ageDays: ageDays, search: search, usDate: usDate, monthName: monthName, shortDate: shortDate,
+    parseMoney: parseMoney, roundCents: roundCents, wholeCents: wholeCents, ageDays: ageDays, search: search, usDate: usDate, addMonths: addMonths, monthName: monthName, shortDate: shortDate,
     percent: percent, plural: plural, sourceProblem: sourceProblem, dataProblem: dataProblem, indexProblem: indexProblem, tabsFor: tabsFor, fill: fill, DATA_SCHEMA: 2 };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetCore = api;

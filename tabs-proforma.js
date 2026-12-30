@@ -76,32 +76,54 @@
 
   // ---------------------------------------------------------------- Overview: the profit, and what the sale leaves at each price
   function neg(v) { return v !== null && v < 0 ? "badt" : null; }
-  /** His profit for one case at one price with every other input as published, in cents as shown. */
+  /** The sale date of the option on screen: the money plan's own, or a number of whole months later. set writes it to the option, so Schedule,
+   *  Overview and Pro-forma always run on the same one. later is what the wait costs against the money plan's date, and his profit then. rate is the option's own loan rate where it has one.
+   *  after is the days from the newest schedule's finish to the sale, minus when the sale comes first, and fits the months the schedule asks for. */
+  T.sale = function (ctx) {
+    var D = ctx.data, pf = D.proforma, plan = D.schedule && D.schedule.money_plan;
+    if (!pf) return null;
+    if (!plan || !plan.sale) plan = { sale: pf.model.dates[pf.model.sale.month] };
+    var O = optionOf(ctx), x = O.now.inputs, n = x.months || 0, max = ((pf.rules.boxes || {}).months || { max: 12 }).max, list = [];
+    for (var i = 0; i <= max; i++) list.push([String(i), C.usDate(C.addMonths(plan.sale, i))]);
+    var out = { months: n, plan: plan.sale, date: C.addMonths(plan.sale, n), listing: plan.listing ? C.addMonths(plan.listing, n) : null, list: list, after: D.schedule && D.schedule.newest ? Math.round((Date.parse(C.addMonths(plan.sale, n)) - Date.parse(D.schedule.newest.finish)) / 864e5) : null, fits: fits(ctx), option: O.now.name, tone: V.toneOf(O, O.at), rate: typeof x.rate === "number" && x.rate !== startsAt(pf).rate ? x.rate : null, many: O.list.length > 1, later: null,
+      set: function (v) { var q = clone(optionOf(ctx).now.inputs); v = Number(v); if (v) q.months = v; else delete q.months; clearRaw(ctx, "f-months"); O.write(q); } };
+    if (n) {
+      var then = clone(x), a = work(ctx, x, "base").r, b; delete then.months; b = work(ctx, then, "base").r;
+      out.later = a.missing || b.missing ? { why: a.missing || b.missing } : { cost: a.project_cost - b.project_cost, now: wholeParts(a).owner.at_cost };
+    }
+    return out;
+  };
+  /** His profit for one case at one price and the option's sale date, with every other input as published, in cents as shown. */
   function mine(ctx, price, kase, view) {
-    var pf = ctx.data.proforma, r = runAll(ctx, Object.assign(startsAt(pf), { price: price })).rows[kase][pf.lead];
+    var pf = ctx.data.proforma, r = atSale(ctx, price, kase);
     return r.missing ? { v: null, why: r.missing } : { v: wholeParts(r).owner[view], real: r[view].owner_profit };
   }
+  function atSale(ctx, price, kase) { var n = optionOf(ctx).now.inputs.months, x = { price: price }; if (n) x.months = n; return work(ctx, x, kase).r; }
   function amount(m, kase, view) { return el("span", { class: neg(m.v), "data-sale": kase + "-" + view, title: m.v === null ? m.why : U.exact(m.real), text: m.v === null ? MISS : U.usdPlain(m.v) }); }
   function landAt(pf) { return "land at " + U.usdPlain(pf.land.value); }
+  /** The months later that the newest schedule's finish asks for, against the money plan's construction end. */
+  function fits(ctx) { var D = ctx.data, pf = D.proforma; return D.schedule && D.schedule.newest ? Math.min(((pf.rules.boxes || {}).months || { max: 12 }).max, P.monthsLater(D.schedule.newest.finish, pf.construction_end)) : 0; }
+  /** What the option on screen changes that Overview leaves out: anything but its price, its sale date and the downside's and upside's own numbers. */
+  function others(ctx) { return Object.keys(optionOf(ctx).now.inputs).filter(function (k) { return k !== "price" && k !== "per" && k !== "months"; }).length; }
   T.profitKey = function (ctx) {
-    var pf = ctx.data.proforma, price = T.saleModel(ctx).price;
+    var pf = ctx.data.proforma, price = T.saleModel(ctx).price, when = T.sale(ctx);
     return U.key({ id: "profit", lead: true, label: "Your profit at " + U.usdPlain(price.cents), tag: U.tagFor("profit"), value: amount(mine(ctx, price.cents, "base", "at_cost"), "base", "at_cost"),
       second: el("span", { class: "d" }, amount(mine(ctx, price.cents, "downside", "at_cost"), "downside", "at_cost")),
-      sub: ["Base, then downside. With " + landAt(pf) + ": ", amount(mine(ctx, price.cents, "base", "at_market"), "base", "at_market"), " and ", amount(mine(ctx, price.cents, "downside", "at_market"), "downside", "at_market")] });
+      sub: [others(ctx) ? el("b", { class: "warnt", id: "profit-only" }, "Only the price and sale date of ", V.dot(when.tone), when.option + ". ") : when.many ? el("span", { class: "onoption" }, V.dot(when.tone), when.option + ". ") : null, when.months ? el("b", { id: "profit-when", text: "Base sold " + C.usDate(when.date) + ", downside " + C.usDate(C.addMonths(when.plan, when.months + published(ctx).d_months)) + ". " }) : "Base, then downside. ", "With " + landAt(pf) + ": ", amount(mine(ctx, price.cents, "base", "at_market"), "base", "at_market"), " and ", amount(mine(ctx, price.cents, "downside", "at_market"), "downside", "at_market")] });
   };
   T.saleCard = function (ctx) {
-    var pf = ctx.data.proforma, price = T.saleModel(ctx).price, now = runAll(ctx, Object.assign(startsAt(pf), { price: price.cents })).rows.base[pf.lead];
+    var pf = ctx.data.proforma, price = T.saleModel(ctx).price, now = atSale(ctx, price.cents, "base"), when = T.sale(ctx);
     var list = pf.prices.filter(function (x) { return x.list || x.price === price.cents; }).slice();
     if (!list.some(function (x) { return x.price === price.cents; })) list.push({ price: price.cents, label: "Your price" });
     list.sort(function (a, b) { return a.price - b.price; });
-    var small = Object.keys(optionOf(ctx).now.inputs).filter(function (k) { return k !== "price" && k !== "per"; }).length;
+    var small = others(ctx);
     return U.box("sale", { title: "What the sale leaves you", tag: U.tagFor("profit"), corner: U.tabLink("Change the price", "proforma") },
       U.table("tight prices", [th("Sale price", false, null, "signed"), th("Base", true, null, "signed"), th("Downside", true, "Price 10% lower, hard cost 10% higher, sale 3 months later.", "signed"), th("Base, " + landAt(pf), true, null, "signed")], list.map(function (x) {
         return U.row("click" + (x.price === price.cents ? " on" : ""), function () { setPrice(ctx, x.price); ctx.render(); }, el("td", { "data-v": x.price, "data-price": x.price, title: x.label }, usd(x.price)),
           [["base", "at_cost"], ["downside", "at_cost"], ["base", "at_market"]].map(function (k) { var m = mine(ctx, x.price, k[0], k[1]); return U.num(m.v, { cls: neg(m.v) || "", why: m.why }); }));
       }), "ov-prices", false, { asIs: true }),
-      now.missing ? null : el("p", { class: "sm mut", id: "ov-even" }, "Break-even in the base case is ", usd(now.at_cost.break_even), " with land at your cost."),
-      small ? el("p", { class: "note warn", id: "ov-whatif", text: "The option on Pro-forma has other changes. This table shows the published numbers." }) : null);
+      now.missing ? null : el("p", { class: "sm mut", id: "ov-even" }, when ? "Sale date " + C.usDate(when.date) : null, when && when.after < 0 ? el("b", { class: "badt", id: "ov-early", text: ", " + U.days(-when.after, "day", "days") + " before the finish" }) : null, when ? ". " : null, "Break-even in the base case is ", usd(now.at_cost.break_even), " with land at your cost."),
+      small ? el("p", { class: "note warn", id: "ov-whatif", text: "The option on Pro-forma has other changes. This table uses only its price and sale date." }) : null);
   };
 
   // ---------------------------------------------------------------- the pro-forma: every input of the option, filled out
@@ -235,8 +257,9 @@
     var priceField = Object.assign(amount("f-price", price, function (v) { setKey("price", v === "" ? "" : Math.round(v * 100)); }, cfg.price_box.min, cfg.price_box.max), { label: "Sale price",
       says: [sf ? per["f-price"] === "sf" ? money(price) : "$" + (price / sf).toFixed(2) + "/SF" : null, comps ? (sf ? ". " : "") + "Comps $" + C.compact(comps.low, 2) + " to $" + C.compact(comps.high, 2) : null] });
     priceField.wrong = function (v) { if (v === "") return null; var n = priceField.per === "sf" ? v * sf : v; return n < cfg.price_box.min || n > cfg.price_box.max ? "From " + money(cfg.price_box.min) + " to " + money(cfg.price_box.max) + "." : null; };
-    var late = D.schedule && D.schedule.newest ? Math.min(B.months.max, P.monthsLater(D.schedule.newest.finish, pf.construction_end)) : 0;
+    var late = fits(ctx);
     var fin = ok ? L.parts([fee, r.interest], whole[3]) : [L.whole(fee), 0], lastMonth = r.sale_month || model.sale.month + t.months;
+    var when = T.sale(ctx);
     var out = [
       { key: "product", label: "Product", open: true, says: house ? C.plural(house.units, "unit", "units") + ", " + C.dollars(sf * 100) + " SF" : "", fields: [] },
       { key: "revenue", label: "Revenue", open: true, says: money(price) + " gross", fields: [priceField] },
@@ -246,7 +269,7 @@
         lines: [{ id: "l-fee", name: "Loan fees", total: fee / 100, whole: fin[0], start: mon(model.loan.start_month), end: mon(model.loan.start_month), at: [model.loan.start_month, model.loan.start_month], curveText: "At loan closing", bar: true }, { id: "l-interest", name: "Interest", total: ok ? r.interest / 100 : 0, whole: ok ? fin[1] : null, start: mon(model.loan.start_month), end: mon(lastMonth), at: [model.loan.start_month, lastMonth], curveText: "On the balance", bar: true }] },
       { sum: true, key: "cost", label: "Total project cost", whole: ok ? L.whole(total) : null, total: total / 100, share: 1 },
       { key: "sale", label: "Sale costs", cost: true, whole: saleWhole, total: saleTotal, lines: sale },
-      { key: "timing", label: "Timing", says: "closing " + mon(lastMonth), fields: [{ id: "f-months", label: "Months after " + mon(model.sale.month), kind: "number", v: t.months, unit: "months", wrong: function (v) { return v === "" ? null : v < B.months.min || v > B.months.max ? "From " + B.months.min + " to " + B.months.max + "." : Math.floor(v) !== v ? "Whole months only." : null; }, set: function (v) { setKey("months", v); },
+      { key: "timing", label: "Timing", open: true, says: "closing " + mon(lastMonth), fields: [{ id: "f-months", label: "Sale date", pick: when.list, v: String(t.months), unit: t.months ? "+" + U.days(t.months, "month", "months") : "", set: function (v) { setKey("months", Number(v)); },
         says: late > 0 && late !== t.months ? [U.button("Use the schedule, +" + late, function () { clearRaw(ctx, "f-months"); setKey("months", late); ctx.render(); }, "link", "The newest schedule finishes " + U.days(late, "month", "months") + " after the money plan's construction end.")] : "Listing moves with it" }] }
     ];
     if (!sf) out.shift(); else out[0].fields = null;
@@ -323,8 +346,8 @@
     var pf = ctx.data.proforma, cfg = pf.rules, ret = { "return": cfg.return }, O = optionOf(ctx), bar = V.optionBar(ctx, O), st = ctx.state, view = st.land || "at_cost", sf = sizeOf(ctx);
     if (st.view === "compare" && O.list.length > 1) return [bar, V.compare(ctx, O, O.list.map(function (o) {
       var w = work(ctx, o.inputs, "base");
-      if (w.r.missing) return { name: o.name, problem: w.r.missing };
-      return { name: o.name, rows: [{ key: "price", label: "Sale price", kind: "money", v: w.t.price / 100 }, { key: "price_sf", label: "Sale price per SF", kind: "sf", v: sf ? w.t.price / 100 / sf : null }, { key: "close", label: "Closing", kind: "text", v: C.monthName(pf.model.dates[w.r.sale_month]) }, { key: "rate", label: "Interest rate", kind: "percent", v: w.t.rate, digits: 2 }, { head: "Cost" }].concat(groupRows(ctx, w), [{ head: "Returns, land at cost" }], rows(ctx, w, "at_cost", true, true).filter(function (x) { return x.key !== "gross"; })) };
+      if (w.r.missing) return { name: o.name, tone: V.toneOf(O, o.name), problem: w.r.missing };
+      return { name: o.name, tone: V.toneOf(O, o.name), rows: [{ key: "price", label: "Sale price", kind: "money", v: w.t.price / 100 }, { key: "price_sf", label: "Sale price per SF", kind: "sf", v: sf ? w.t.price / 100 / sf : null }, { key: "close", label: "Closing", kind: "text", v: C.monthName(pf.model.dates[w.r.sale_month]) }, { key: "rate", label: "Interest rate", kind: "percent", v: w.t.rate, digits: 2 }, { head: "Cost" }].concat(groupRows(ctx, w), [{ head: "Returns, land at cost" }], rows(ctx, w, "at_cost", true, true).filter(function (x) { return x.key !== "gross"; })) };
     }), ret)];
     var W = work(ctx, O.now.inputs, "base");
     if (W.r.missing) return [bar, V.page(inputs(ctx, O, W), V.card("plan_results", "Returns", null, el("p", { class: "note bad", id: "no-result", text: "No result: " + W.r.missing + "." })), null)];

@@ -175,7 +175,7 @@
     O.was = current(ctx, O.was);
     if (ctx.state.view === "compare" && O.list.length > 1) return [bar, V.compare(ctx, O, O.list.map(function (o) {
       var q = current(ctx, o.inputs), x = P.results(q, cfg, "base");
-      return x.ok ? { name: o.name, rows: compareRows(q, x, cfg) } : { name: o.name, problem: x.problems[0].message };
+      return x.ok ? { name: o.name, tone: V.toneOf(O, o.name), rows: compareRows(q, x, cfg) } : { name: o.name, tone: V.toneOf(O, o.name), problem: x.problems[0].message };
     }), cfg)];
     p = O.now.inputs; r = P.results(p, cfg, "base");
     if (!r.ok) return [bar, V.page(inputs(ctx, O, r), V.card("plan_results", "Returns", null, el("ul", { class: "problems", id: "plan-problems" }, r.problems.map(function (x) { return el("li", { "data-key": x.key, text: x.message }); }))), null)];

@@ -21,10 +21,12 @@
   /** What it costs: the priced overruns, then the known costs with no price, which are counted and never given an amount. */
   function costCard(ctx) {
     var O = ctx.data.overruns, lands = { contract: "a contract line", bank: "a bank line", owner: "you" }, high = O.all_high !== undefined;
-    return U.box("priced", { title: "What it costs", tag: U.tagFor("overruns") }, U.table("tight", [th("Overrun"), th("Likely", true), high ? th("High", true) : null].filter(Boolean), O.rows.map(function (r) {
+    var sale = T.sale ? T.sale(ctx) : null;
+    return U.box("priced", { title: "Risks to budget", tag: U.tagFor("overruns"), cls: "side-risk", corner: el("b", { class: "badt", text: "+" + U.usdPlain(O.all_base) }) }, U.table("tight", [th("Priced, already in EAC"), th("Likely", true), high ? th("High", true) : null].filter(Boolean), O.rows.map(function (r) {
       return el("tr", { "data-overrun": r.key }, el("td", null, r.item, r.est ? [" ", U.tag({ kind: "estimate", est: [{ t: r.item, v: r.base }], sum: r.base })] : null, el("div", { class: "sm mut", title: r.source, text: "Lands on " + (lands[r.lands_on] || r.lands_on) + (r.code ? " " + r.code : "") + ". " + r.status })), U.num(r.base), high ? U.num(r.high) : null);
-    }).concat([el("tr", { class: "total" }, td("Priced overruns in all"), U.num(O.all_base), high ? U.num(O.all_high) : null)]), "priced"),
-      el("h4", { class: O.unpriced.length ? "qm" : null, text: "No price yet" }), O.unpriced.length ? el("div", { id: "unpriced" }, O.unpriced.map(function (u) { return el("div", { class: "act one unpriced" }, el("div", { class: "at" }, el("span", { class: "b", text: u.item }), u.note ? el("div", { class: "x", text: u.note }) : null, u.source ? el("div", { class: "sm mut", text: "From " + u.source }) : null)); })) : U.note("None on file."));
+    }).concat([el("tr", { class: "total" }, td("Priced risks in all"), U.num(O.all_base), high ? U.num(O.all_high) : null)]), "priced"),
+      el("h4", { class: O.unpriced.length ? "qm" : null, text: "No price yet" }), O.unpriced.length ? el("div", { id: "unpriced" }, O.unpriced.map(function (u) { return el("div", { class: "act one unpriced" }, el("div", { class: "at" }, el("span", { class: "b", text: u.item }), u.note || u.source ? el("div", { class: "x", text: [u.note, u.source ? "From " + u.source + "." : ""].filter(Boolean).join(" ") }) : null)); })) : U.note("None on file."),
+      el("h4", { text: "A later sale" }), el("p", { class: "sm", id: "risk-month" }, "Each month adds ", U.usd(O.month_cost), " of interest and holding" + (O.rate_placeholder ? ", at a placeholder rate" : "") + ". ", sale && sale.months ? [sale.many ? [T.plan.dot(sale.tone), sale.option + " sells "] : "The sale date is ", U.days(sale.months, "month", "months") + " past the money plan", sale.later.cost !== undefined ? [", which costs ", U.usd(sale.later.cost), sale.rate !== null ? " at its own " + C.percent(sale.rate, 2) + " rate" : "", ". EAC leaves it out"] : null, ". "] : null, U.tabLink("Change the sale date", "schedule")));
   }
   function overCard(ctx) {
     var D = ctx.data, O = D.overruns, rows = O.over_lines.map(function (l) { return { where: "Contract line", name: l.code + " " + l.line, over: l.over, billed_over: l.billed_over }; });
@@ -39,7 +41,7 @@
   function savingsCard(ctx) {
     var S = ctx.data.insight && ctx.data.insight.savings, KIND = { twice: "Looks counted twice", finished: "Looks finished" };
     if (!S) return null;
-    return U.box("savings", { title: "Possible savings", tag: U.tagFor("savings"), shut: el("span", { class: S.possible ? "qm" : null, text: U.usdPlain(S.possible) }) }, S.rows.length ? U.table("tight", [th("What"), th("Amount", true)], S.rows.map(function (r) {
+    return U.box("savings", { title: "Possible savings", tag: U.tagFor("savings"), cls: "side-save", corner: el("b", { class: S.possible ? "qm" : null, text: (S.possible ? "-" : "") + U.usdPlain(S.possible) }) }, S.rows.length ? U.table("tight", [th("What"), th("Amount", true)], S.rows.map(function (r) {
       return el("tr", { "data-saving": r.id }, el("td", null, r.text || r.label, r.confirmed ? U.mini("confirmed by " + r.confirmed, "good") : null, r.confirmed ? el("div", { class: "sm mut", text: !r.to_allowance ? "Out of EAC." : r.to_allowance >= r.amount ? "Back in the allowance, which EAC still counts as spent." : U.usdPlain(r.to_allowance) + " is back in the allowance, and the rest is out of EAC." }) : null, el("div", { class: "sm mut", text: (KIND[r.kind] || "") + (r.text && r.label ? ", on " + r.label : "") + ". " + (r.source || "") })), U.num(r.amount));
     }).concat([el("tr", { class: "total" }, td(S.confirmed ? "Still possible, in no number" : "In all, in no number yet"), U.num(S.possible)), S.confirmed ? el("tr", { class: "total" }, td("Confirmed"), U.num(S.confirmed)) : null]), "savings") : U.note("None found."),
       T.savingLines(ctx, "Draws and loan"));
@@ -55,25 +57,26 @@
       done.length ? U.fold("marked", C.plural(done.length, "decision", "decisions") + " you marked done", function () { return done.map(function (d) { return U.act("rec", "Done", d.text, "Marked on " + C.usDate(ctx.done()[d.id]) + ".", U.button("Not done", function () { T.mark(ctx, d, false); }, "link end")); }); }) : null);
   }
   function askCard(ctx) {
-    var D = ctx.data, qs = D.questions || [], open = qs.filter(function (q) { return !q.answered; }), shut = qs.filter(function (q) { return q.answered; }), max = 6;
+    var D = ctx.data, qs = D.questions || [], open = qs.filter(function (q) { return !q.answered; }), shut = qs.filter(function (q) { return q.answered; }), sent = open.filter(function (q) { return q.sent; }).length, max = 6;
     function text(q) { return q.n + ". " + q.question + (q.why ? "\n   Why it matters: " + q.why : ""); }
     function row(q) {
       return el("div", { class: "act one", "data-q": String(q.n) }, el("div", { class: "at" }, el("span", { class: "b", text: q.n + ". " + q.topic }), " ", q.answered ? U.mini("answered", "good") : q.sent ? U.mini("sent, no answer yet", "warn") : U.mini("draft"),
         U.button("Copy", function () { copyText(ctx, text(q), "Question " + q.n + " copied."); }, "link end"), el("div", { class: "x", text: q.question }), q.why ? U.fold("why-" + q.n, "Why it matters", el("p", { text: q.why }), "how") : null));
     }
-    return U.box("ask", { title: ctx.W.ask_title || ctx.W.questions_title || "Questions", shut: el("span", { class: open.length ? "qm" : null, text: open.length + " open" }), corner: open.length ? U.button("Copy all " + open.length, function () { copyText(ctx, open.map(text).join("\n\n"), C.plural(open.length, "question", "questions") + " copied, with the numbers shown here."); }, "btn small", "Puts the text on the clipboard. Nothing is sent.") : null },
+    return U.box("ask", { title: ctx.W.ask_title || ctx.W.questions_title || "Questions", shut: el("span", { class: open.length ? "qm" : null, text: open.length + " open" + (sent ? ", " + sent + " sent" : "") }), corner: open.length ? U.button("Copy all " + open.length, function () { copyText(ctx, open.map(text).join("\n\n"), C.plural(open.length, "question", "questions") + " copied, with the numbers shown here."); }, "btn small", "Puts the text on the clipboard. Nothing is sent.") : null },
       open.length ? open.slice(0, max).map(row) : U.note("No open questions."), open.length > max ? U.fold("more-questions", (open.length - max) + " more", function () { return open.slice(max).map(row); }) : null,
       shut.length ? U.fold("answered", C.plural(shut.length, "question", "questions") + " answered", function () { return shut.map(row); }) : null);
   }
   T.risks = function (ctx) {
-    var D = ctx.data, O = D.overruns, h = D.headline, qs = (D.questions || []), open = qs.filter(function (q) { return !q.answered; }).length, sent = qs.filter(function (q) { return q.sent && !q.answered; }).length;
+    var D = ctx.data, O = D.overruns;
+    var S = D.insight && D.insight.savings, used = O.allowance - O.allowance_left, t = T.costs(ctx).show;
     return [U.band([
-      U.key({ id: "overruns", big: true, label: "Priced overruns", tag: U.tagFor("overruns"), value: U.usdPlain(O.all_base), title: U.exact(O.all_base), tone: O.all_base > 0 ? "badt" : "", sub: [O.all_high !== undefined ? ["Up to ", usd(O.all_high), ". "] : null, O.est_base ? [usd(O.est_base), " of it is not confirmed"] : "All confirmed"] }),
-      U.key({ id: "unpriced", label: "Known, no price yet", tag: U.tagFor("unpriced"), asks: O.unpriced.length > 0, value: String(O.unpriced.length), sub: "Counted, never given an amount" }),
-      U.key({ id: "allowance", label: "Allowance left to absorb them", tag: U.tagFor("allowance_left"), value: U.usdPlain(O.allowance_left), title: U.exact(O.allowance_left), sub: ["of ", usd(O.allowance)] }),
-      U.key({ id: "month", label: "One more month costs", tag: U.tagFor("month_cost"), value: U.usdPlain(O.month_cost), title: U.exact(O.month_cost), sub: O.rate_placeholder ? "One month of interest and holding, at a placeholder rate" : "One month of interest and holding" }),
-      U.key({ id: "questions", label: "Open questions" + (ctx.N.builder ? " for " + ctx.N.builder : ""), asks: open > 0, value: String(open), sub: sent ? sent + " sent, no answer yet" : "None marked sent" })], "five"),
-      el("div", { class: "row3 risks" }, actCard(ctx), costCard(ctx), el("div", { class: "stack" }, overCard(ctx), savingsCard(ctx), askCard(ctx)))];
+      U.key({ id: "overruns", big: true, label: "Risks to budget, priced", tag: U.tagFor("overruns"), value: U.usdPlain(O.all_base), title: U.exact(O.all_base), sub: [O.all_high !== undefined ? ["Up to ", usd(O.all_high), ". "] : null, O.est_base ? [usd(O.est_base), " of it is not confirmed"] : "All confirmed"] }),
+      U.key({ id: "unpriced", label: "Risks with no price yet", tag: U.tagFor("unpriced"), asks: O.unpriced.length > 0, value: String(O.unpriced.length), sub: "In no number, so the total is a floor" }),
+      S ? U.key({ id: "risk-savings", label: "Possible savings", tag: U.tagFor("savings"), asks: S.possible > 0, value: U.usdPlain(S.possible), title: U.exact(S.possible), sub: ["Not taken out of EAC. ", S.confirmed ? [usd(S.confirmed), " more is confirmed"] : "None confirmed"] }) : null,
+      U.key({ id: "allowance", label: "Allowance left to absorb risks", tag: U.tagFor("allowance_left"), value: U.usdPlain(O.allowance_left), title: U.exact(O.allowance_left), sub: ["of ", usd(O.allowance), used > 0 ? [". Overruns took ", U.usdOf(L.whole(O.allowance) * 100 - L.whole(O.allowance_left) * 100, used)] : null] }),
+      U.key({ id: "risk-eac", label: "EAC against budget", tag: U.tagFor("eac"), value: t.vac === 0 ? "On budget" : U.usdPlain(Math.abs(t.vac) * 100) + (t.vac < 0 ? " over" : " under"), title: U.exact(Math.abs(D.budget.budget - D.budget.expected)), tone: t.vac < 0 ? "badt" : t.vac > 0 ? "goodt" : "", sub: ["EAC ", U.usdOf(t.e * 100, D.budget.expected)] })], "five"),
+      el("div", { class: "riskgrid" }, actCard(ctx), el("div", { class: "stack risks-side" }, costCard(ctx), overCard(ctx)), el("div", { class: "stack save-side" }, savingsCard(ctx), askCard(ctx)))];
   };
 
   // ---------------------------------------------------------------- how it works

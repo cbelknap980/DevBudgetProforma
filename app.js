@@ -243,12 +243,13 @@
     var facts = [m.as_of ? "Numbers through " + C.usDate(m.as_of) : null, sched ? "Schedule of " + C.usDate(sched.date) : null, read ? "Emails read " + C.usDate(read) : null, "v" + window.BUDGET_APP_VERSION].filter(Boolean);
     var top = el("div", { class: "top" }, el("h1", { text: NAME }), picker(), loading ? el("span", { class: "where", text: "Opening " + loading + "..." }) : null, status,
       el("button", { type: "button", class: "loaded", title: "Open How it works, where the dates and sources are.", onclick: function () { go("how"); }, text: facts.join(" \u00b7 ") }));
+    ctx.checks = checks;                                     // the tab's count reads them
     var needs = DATA.stage === "construction" ? T.needs(ctx) : [], waiting = needs.length, late = needs.filter(function (n) { return n.kind === "overdue"; }).length;
     var nav = el("nav", { class: "tabs", "aria-label": "Tabs" }, tabs.map(function (t) {
       return el("button", { type: "button", class: state.tab === t.key ? "on" : null, "aria-current": state.tab === t.key ? "page" : null, "data-tab": t.key, onclick: function () { go(t.key); } }, t.label,
         t.key === "risks" && waiting ? el("span", { class: "count" + (stops || late ? " bad" : ""), title: C.plural(waiting, "thing needs", "things need") + " you" + (late ? ", " + late + " overdue" : "") + (stops + fixes ? ", " + C.plural(stops + fixes, "check", "checks") + " to act on" : ""), text: String(waiting) }) : null);
     }), el("span", { class: "colorkey", id: "colorkey" }, [["in", "Input"], ["out", "Output"], ["key", "Key number"], ["asks", "In question"]].map(function (k) { return el("span", null, el("i", { class: k[0], "aria-hidden": "true", text: k[0] === "asks" ? "?" : "" }), k[1]); })));
-    ctx.checks = checks; ctx.small = window.innerHeight < 860;
+    ctx.small = window.innerHeight < 860;
     var fn = T[state.tab + (state.tab === "proforma" && DATA.stage === "planning" ? "_planning" : "")];
     var scrollTop = (document.querySelector(".main") || {}).scrollTop || 0;
     var drillTop = (document.querySelector(".drill .scroll") || {}).scrollTop || 0;

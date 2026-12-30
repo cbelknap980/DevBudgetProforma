@@ -19,6 +19,10 @@
       write: function (inputs) { ctx.say(""); ctx.mutate(function (s) { return S.edit(S.begin(s, id, seed), id, v.at, inputs, seed, stamp()); }); },
       change: function (fn) { ctx.mutate(function (s) { return fn(S.begin(s, id, seed), id); }); } };
   };
+  /** Each option has its own color, by its place in the row, so it reads the same on every tab. */
+  V.TONES = ["#0f7f83", "#8e44ad", "#c2417c", "#6f7f12", "#9a5b2b", "#53627a"];
+  V.toneOf = function (O, name) { var i = O.list.map(function (o) { return o.name; }).indexOf(name); return V.TONES[Math.max(0, i) % V.TONES.length]; };
+  V.dot = function (tone) { return el("i", { class: "odot", "aria-hidden": "true", style: "background:" + tone }); };
   function clean(ctx) { ctx.state.raw = {}; ctx.state.bad = {}; ctx.say(""); }
   function open(ctx, O, name) { clean(ctx); O.change(function (s, id) { return S.choose(s, id, name); }); ctx.state.view = "plan"; ctx.render(); }
   /** A name that turns into a box: Enter or leaving it saves, Escape keeps the old one. o: { id, name, label, save(text) returning a problem or "" } */
@@ -43,11 +47,12 @@
     var st = ctx.state, id = ctx.data.id, comparing = st.view === "compare", edited = !S.sameInputs(O.now.inputs, O.was);
     function saveName(text) { var r = null; O.change(function (s, p) { r = S.renameOption(s, p, O.at, text); if (r.ok) { st.opened[r.name] = O.was; if (r.name !== O.at) delete st.opened[O.at]; } return r.ok ? r.store : null; }); return r.ok ? "" : r.why; }
     var tabs = O.list.map(function (o) {
-      var on = o.name === O.at;
-      if (on && st.naming && st.naming.what === "option") return el("span", { class: "opt on" }, V.nameBox(ctx, { id: "option-name", label: "Option name", save: saveName }));
-      return el("span", { class: "opt" + (on && !comparing ? " on" : "") }, el("button", { type: "button", class: "opt-pick", "data-option": o.name, "aria-pressed": on && !comparing ? "true" : "false", onclick: function () { open(ctx, O, o.name); }, ondblclick: function () { V.rename(ctx, "option", o.name, "option-name"); } }, o.name),
+      var on = o.name === O.at, tone = V.toneOf(O, o.name);
+      if (on && st.naming && st.naming.what === "option") return el("span", { class: "opt on", style: "--opt:" + tone }, V.dot(tone), V.nameBox(ctx, { id: "option-name", label: "Option name", save: saveName }));
+      return el("span", { class: "opt" + (on && !comparing ? " on" : ""), style: "--opt:" + tone }, V.dot(tone), el("button", { type: "button", class: "opt-pick", "data-option": o.name, "aria-pressed": on && !comparing ? "true" : "false", onclick: function () { open(ctx, O, o.name); }, ondblclick: function () { V.rename(ctx, "option", o.name, "option-name"); } }, o.name),
         on && !comparing ? pencil("Rename", function () { V.rename(ctx, "option", o.name, "option-name"); }) : null);
     });
+    st.tone = V.toneOf(O, O.at);
     return el("div", { class: "optbar", role: "group", "aria-label": "Options" }, tabs,
       el("button", { type: "button", class: "btn small", id: "option-add", title: "Copy this option", onclick: function () {
         var made = null; clean(ctx); O.change(function (s, p) { made = S.duplicate(s, p, O.at, stamp()); return made.store; }); st.view = "plan"; V.rename(ctx, "option", made.name, "option-name");
@@ -122,7 +127,7 @@
         el("td", { class: "num" }, g.cost ? money(g.whole === null ? null : g.whole * 100, g.total) : null), el("td", { class: "num mut", text: g.cost && !timing && g.whole !== null ? perSfText(g.total, o.sf) : "" }), el("td", { class: "num mut", text: timing || g.share === undefined || !isFinite(g.share) ? "" : C.percent(g.share, 1) })));
       if (!on) { (g.lines || g.fields).forEach(function (l) { if (st.bad && st.bad[l.id]) st.open["g:" + g.key] = true; }); if (!st.open["g:" + g.key]) return; }
       (g.fields || []).forEach(function (f) {
-        rows.push(el("tr", { class: "ln" + askRow(f.note), "data-field": f.id }, el("td", null, el("label", { for: f.id, text: f.label }), mark(f.note)), el("td", { class: "cin" }, f.pick ? select(ctx, f) : V.box(ctx, f)), el("td", { class: "per" }, f.per ? perSelect(f) : f.unit || ""), el("td", { colspan: "4", class: "says", id: "says-" + f.id }, f.says || "")));
+        rows.push(el("tr", { class: "ln" + askRow(f.note), "data-field": f.id }, el("td", null, el("label", { for: f.id, text: f.label }), mark(f.note)), el("td", { class: "cin" }, f.pick ? select(ctx, f) : V.box(ctx, f)), el("td", { class: "per", id: "unit-" + f.id }, f.per ? perSelect(f) : f.unit || ""), el("td", { colspan: "4", class: "says", id: "says-" + f.id }, f.says || "")));
         U.add({ appendChild: function (x) { rows.push(x); } }, whyRow(ctx, f.id, SPAN));
       });
       if (g.cost) {
@@ -273,15 +278,15 @@
   V.compare = function (ctx, O, cols, cfg) {
     var first = cols.filter(function (c) { return c.rows; })[0];
     if (!first) return V.card("plan_compare", "Compare", null, el("p", { class: "note bad", text: cols[0].problem }));
-    return V.card("plan_compare", "Compare, base case", null, el("div", { class: "wide" }, el("table", { class: "res cmp", id: "compare-table" }, el("thead", null, el("tr", null, U.th(""), cols.map(function (c) { return el("th", { class: "num" }, U.button(c.name, function () { open(ctx, O, c.name); }, "link", "Open")); }))),
+    return V.card("plan_compare", "Compare, base case", null, el("div", { class: "wide" }, el("table", { class: "res cmp", id: "compare-table" }, el("thead", null, el("tr", null, U.th(""), cols.map(function (c) { return el("th", { class: "num opth", style: "--opt:" + c.tone }, V.dot(c.tone), U.button(c.name, function () { open(ctx, O, c.name); }, "link", "Open")); }))),
       el("tbody", null, first.rows.map(function (r) {
         if (r.head) return el("tr", { class: "head" }, el("td", { colspan: String(cols.length + 1), text: r.head }));
         return el("tr", { "data-row": r.key, class: r.strong ? "strong" : null }, el("td", { text: r.label }), cols.map(function (c) {
           var x = c.rows && c.rows.filter(function (y) { return y.key === r.key; })[0], s = x ? V.show(x, cfg) : { text: "n/a", tip: c.problem };
-          return el("td", { class: "num" + (s.bad ? " badt" : ""), title: s.tip, text: s.text });
+          return el("td", { class: "num optd" + (s.bad ? " badt" : ""), style: "--opt:" + c.tone, title: s.tip, text: s.text });
         }));
       })))));
   };
   /** The foot sits outside the grid, so columns that stay in view while the inputs scroll stop above it. */
-  V.page = function (left, mid, right, foot) { return el("div", null, el("div", { class: "planpage" }, el("div", { class: "pc1" }, left), el("div", { class: "pc2 stack" }, mid), el("div", { class: "pc3 stack" }, right)), foot ? el("div", { class: "pcf" }, foot) : null); };
+  V.page = function (left, mid, right, foot) { return el("div", { class: "toned", style: "--opt:" + U.ctx.state.tone }, el("div", { class: "planpage" }, el("div", { class: "pc1" }, left), el("div", { class: "pc2 stack" }, mid), el("div", { class: "pc3 stack" }, right)), foot ? el("div", { class: "pcf" }, foot) : null); };
 })();
