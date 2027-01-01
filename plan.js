@@ -54,12 +54,33 @@
     for (i = 0; i < length; i++) out.push(curve === "s" ? (normal((i + 1 - mid) / sd) - normal((i - mid) / sd)) / cut : 1 / length);
     return out;
   }
-  /** The months of a plan: construction, first and last closing, and units closed and unsold by month. */
+  /** The closing month typed for each unit, as months after completion, or null when the plan closes by its pattern. A list that
+   *  does not fit the number of units is not used: the page clears it when the count changes. */
+  function closeOf(p) {
+    var c = p.close, units = num(p.units);
+    return Array.isArray(c) && c.length === units && units > 0 && c.every(function (v) { return !blank(v) && Number.isInteger(Number(v)) && Number(v) >= 0; }) ? c.map(Number) : null;
+  }
+  /** The months of a plan: construction, first and last closing, and units closed and unsold by month. more: the months a case adds
+   *  to every closing. */
   function timeline(p, more) {
-    var pre = num(p.m_pre), build = num(p.m_build), units = num(p.units), first = pre + build + num(p.m_sale) + (more || 0);
-    var last = first + Math.ceil(units / Math.max(1, num(p.closings))) - 1, closed = zeros(last + 1), unsold = zeros(last + 1), left = units, m;
+    var pre = num(p.m_pre), build = num(p.m_build), units = num(p.units), typed = closeOf(p), first, last, closed, unsold, left = units, m;
+    if (typed) {
+      typed = typed.map(function (c) { return pre + build + c + (more || 0); });
+      first = Math.min.apply(null, typed); last = Math.max.apply(null, typed); closed = zeros(Math.max(last, pre + build) + 1); unsold = zeros(closed.length);
+      typed.forEach(function (at) { if (at >= 0) closed[at] += 1; });
+      for (m = 0; m <= last; m++) { if (m >= pre + build) unsold[m] = left; left -= closed[m]; }
+      return { pre: pre, build: build, done: pre + build, first: first, last: last, n: last + 1, closed: closed.slice(0, last + 1), unsold: unsold.slice(0, last + 1), typed: true };
+    }
+    first = pre + build + num(p.m_sale) + (more || 0);
+    last = first + Math.ceil(units / Math.max(1, num(p.closings))) - 1; closed = zeros(last + 1); unsold = zeros(last + 1);
     for (m = 0; m <= last; m++) { if (m >= pre + build) unsold[m] = left; closed[m] = m >= first ? Math.min(num(p.closings), left) : 0; left -= closed[m]; }
     return { pre: pre, build: build, done: pre + build, first: first, last: last, n: last + 1, closed: closed, unsold: unsold };
+  }
+  /** The closing month of each unit as the plan has it now, in months after completion: what the page shows before any is typed. */
+  function closings(p) {
+    var t = timeline(p), out = [];
+    t.closed.forEach(function (u, m) { for (var k = 0; k < u; k++) out.push(m - t.done); });
+    return out;
   }
   /** A line's first and last month and its curve: as typed, or its group's own. */
   function windowOf(line, t, cfg) {
@@ -129,6 +150,7 @@
     if (blank(p.price) || !(num(p.price) > 0)) out.push({ key: "price", message: "Sale price: Needs a number." });
     p.lines.forEach(function (l) { var w = l.id === "land" && blank(l.v) ? "Needs a number." : wrongAmount(l, l.v, cfg); if (w) out.push({ key: "line:" + l.id, message: l.name + ": " + w }); });
     if (p.lines.every(function (l) { return l.g !== "hard" || blank(l.v); })) out.push({ key: "hard", message: groupOf(cfg, "hard").label + ": Needs a number." });
+    if (!blank(p.close) && !(Array.isArray(p.close) && p.close.length === 0) && !closeOf(p)) out.push({ key: "close", message: "Closing months: each unit needs a month on or after completion." });
     if (out.length) return out;
     months = timeline(p, Math.max(num(p.d_months), num(p.u_months), 0)).n;
     if (months > cfg.max_months) return [{ key: "m_pre", message: "The plan runs " + months + " months. The limit is " + cfg.max_months + "." }];
@@ -150,16 +172,18 @@
   /** Every cost by line and month, before the loan. A shock changes the price, the hard cost lines and the months to the first
    *  closing. Percentages of hard cost stay on the base hard cost, as in the workbook. */
   function phase(p, cfg, shock) {
-    var t = timeline(p, shock.months), steep = rulesOf(cfg).steepness, lines = {}, groups = {}, by = {};
+    var t = timeline(p, shock.months), steep = rulesOf(cfg).steepness, lines = {}, groups = {}, by = {}, byLine = {};
     rulesOf(cfg).groups.forEach(function (g) { groups[g.key] = 0; by[g.key] = zeros(t.n); });
     p.lines.forEach(function (l) {
       var amount = amountOf(l, p, t, cfg) * (l.g === "hard" ? 1 + shock.hard : 1) * (l.g === "sale" && l.per === "pct" ? 1 + shock.price : 1), w = windowOf(l, t, cfg), row = by[l.g], units = num(p.units), all;
+      var mine = byLine[l.id] = zeros(t.n);
       lines[l.id] = amount; groups[l.g] += amount;
-      if (l.g === "sale") t.closed.forEach(function (u, m) { row[m] += amount * u / units; });
-      else if (l.per === "unsold") { all = sum(t.unsold); t.unsold.forEach(function (u, m) { if (all) row[m] += amount * u / all; }); }
-      else spread(w.end - w.start + 1, w.curve, steep).forEach(function (s, i) { row[w.start + i] += amount * s; });
+      if (l.g === "sale") t.closed.forEach(function (u, m) { mine[m] = amount * u / units; });
+      else if (l.per === "unsold") { all = sum(t.unsold); t.unsold.forEach(function (u, m) { if (all) mine[m] = amount * u / all; }); }
+      else spread(w.end - w.start + 1, w.curve, steep).forEach(function (s, i) { mine[w.start + i] = amount * s; });
+      mine.forEach(function (v, m) { row[m] += v; });
     });
-    return { t: t, lines: lines, groups: groups, by: by };
+    return { t: t, lines: lines, groups: groups, by: by, by_line: byLine };
   }
   /** The loan: the lower of the two limits, or the amount typed. Sized on every cost but holding, before the fee and the interest. */
   function sizeLoan(p, cfg) {
@@ -179,11 +203,42 @@
     var f = Deal.fund({ costs: costs, nets: nets, closed: t.closed, loan_start: t.pre, loan: loan.amount, equity: equity, rate: num(p.rate), partner_calls: partner ? num(p.gc_calls) : 0, partner_profit: partner ? num(p.gc_profit) : 0, land_out: landOut }), r = f.rows;
     var interest = sum(r.interest), total = before + fee + interest, peak = r.balance.reduce(function (b, v, i) { var at = v + r.repaid[i] + r.left[i]; return at > b.v ? { v: at, m: i } : b; }, { v: 0, m: t.pre }), yourIn = sum(r.yourIn), yourOut = sum(f.yourDist), paid = 0;
     r.balance.forEach(function (v, i) { if (v < 0.005 && !paid && i >= t.first) paid = i; });
-    return { t: t, lines: x.lines, groups: x.groups, by: x.by, rows: r, fee: fee, interest: interest, total: total, price: price, gross: gross, sale_costs: x.groups.sale, net: gross - x.groups.sale,
+    return { t: t, lines: x.lines, groups: x.groups, by: x.by, by_line: x.by_line, rows: r, fee: fee, interest: interest, total: total, price: price, gross: gross, sale_costs: x.groups.sale, net: gross - x.groups.sale,
       project: f.project, margin: total ? f.project / total : 0, on_sales: gross ? f.project / gross : 0, profit: sum(f.yourFlow), partner: sum(f.gcFlow), peak: f.peak, multiple: yourIn ? yourOut / yourIn : null, loss: yourIn - yourOut,
+      money_in: yourIn, money_back: yourOut, unlevered: unleveredOf(costs, nets, fee), payback: paybackOf(f, t, partner ? num(p.gc_profit) : 0), bank: bankOf(p, x, loan, gross, before - held, equity),
       flows: { you: f.yourFlow, dist: f.yourDist, partner: f.gcFlow, project: r.dist.map(function (d, i) { return d - r.cashIn[i]; }), unlevered: nets.map(function (v, i) { return v - costs[i] + (i === t.pre ? fee : 0); }) },
       loan: { amount: loan.amount, by: loan.by, ltv: gross ? loan.amount / gross : null, ltc: total ? loan.amount / total : null, equity: equity, due: Math.max(0, equity - sum(r.equity.slice(0, t.pre))), calls: sum(r.call) + sum(r.left), peak: peak.v, peak_month: peak.m, paid_month: paid || t.last, drawn: sum(r.draw) },
       off: Math.abs(r.balance[t.last]) >= 1 || Math.abs(f.project - (sum(nets) - sum(costs) - interest)) >= 1 };
+  }
+
+  /** The project with no loan: every cost before the loan fee and interest paid in cash in its month, net sales in at each closing.
+   *  Money in counts every dollar put in, as the workbook's screener does for a project in planning. */
+  function unleveredOf(costs, nets, fee) {
+    var put = sum(costs) - fee, back = sum(nets);
+    return { profit: back - put, money_in: put, money_back: back, multiple: put ? back / put : null };
+  }
+  /** Equity payback, one row for each month with a closing. Each closing's cash after the loan first returns the cash put in, to each
+   *  in proportion to what he put in, and the rest is split by the profit share. needed: cash put in at the last closing to pay the
+   *  loan off. In every row net + needed - repaid - needed - returned - profit = 0. */
+  function paybackOf(f, t, partnerProfit) {
+    var r = f.rows, rows = [], tot = { net: 0, repaid: 0, needed: 0, returned: 0, your_returned: 0, profit: 0, your_profit: 0 };
+    r.net.forEach(function (net, m) {
+      if (!t.closed[m] && Math.abs(r.dist[m]) < 0.005 && Math.abs(net) < 0.005 && r.left[m] < 0.005) return;
+      var row = { m: m, units: t.closed[m], net: net, repaid: r.repaid[m], needed: r.left[m], returned: f.refund[m], your_returned: f.yourRefund[m], profit: r.dist[m] - f.refund[m], your_profit: (r.dist[m] - f.refund[m]) * (1 - partnerProfit), balance: r.balance[m] };
+      rows.push(row);
+      Object.keys(tot).forEach(function (k) { tot[k] += row[k]; });
+    });
+    var put = sum(r.cashIn), yours = sum(r.yourIn);
+    return { rows: rows, total: tot, put: put, your_put: yours, partner_put: put - yours, land_out: f.land_out || 0,
+      your_back: tot.your_returned + tot.your_profit, partner_back: tot.returned - tot.your_returned + tot.profit - tot.your_profit };
+  }
+  /** How a bank would look at the plan, worked from the inputs and used in no result: the loan against value and against the cost it
+   *  is sized on, and the equity in three parts filled in order, none below zero. covered: the part of the land equity and of the
+   *  mortgage that the loan, not the owner's equity, ends up carrying. */
+  function bankOf(p, x, loan, gross, sized, equity) {
+    var land = x.groups.land || 0, owed = Math.min(num(p.land_owed), land), mine = Math.min(equity, Math.max(0, land - owed)), mortgage = Math.min(equity - mine, owed), other = equity - mine - mortgage;
+    return { value: gross, cost: sized, loan: loan.amount, by: loan.by, to_value: gross ? loan.amount / gross : null, to_cost: sized ? loan.amount / sized : null, limit_value: num(p.ltv), limit_cost: num(p.ltc),
+      equity: equity, land_equity: mine, mortgage: mortgage, other: other, covered: Math.max(0, land - owed - mine) + Math.max(0, owed - mortgage) };
   }
 
   /** Every result of one case: runCase with its returns. which: "base", "downside" or "upside". */
@@ -194,7 +249,7 @@
     if (r.off) return { ok: false, problems: [{ key: "model", message: "The plan does not balance. Check timing and loan." }] };
     r.ok = true;
     r.irr = Deal.returnOf(r.flows.you, cfg); r.project_irr = Deal.returnOf(r.flows.project, cfg); r.unlevered_irr = Deal.returnOf(r.flows.unlevered, cfg);
-    r.npv = Deal.valueToday(num(p.opp), r.flows.you);
+    r.npv = Deal.valueToday(num(p.opp), r.flows.you); r.unlevered.irr = r.unlevered_irr; r.unlevered.npv = Deal.valueToday(num(p.opp), r.flows.unlevered);
     return r;
   }
 
@@ -242,6 +297,54 @@
     return out;
   }
   /** The published starting plan of a project: deal is the data file's own part. Its lines, when it carries them, are the inputs broken out. */
+  /** The option with each test value in place of its line's number, and nothing else changed. test: { line id or "price": value },
+   *  each in the basis its line has now. A value for a line that is gone is left out. */
+  function withTest(p, test) {
+    var out = clone(p);
+    Object.keys(test || {}).forEach(function (k) {
+      if (k === "price") out.price = test[k];
+      else out.lines.forEach(function (l) { if (l.id === k) l.v = test[k]; });
+    });
+    return out;
+  }
+  /** Is a line a holding cost: held by the month for each unsold unit, or named as one by the published numbers. */
+  function holds(line, ids) { return line.per === "unsold" || (ids || []).indexOf(line.id) >= 0 || String(line.id).indexOf("hold-") === 0; }
+  /** Fixed or variable. A mark the owner flipped wins. Holding moves with time, so it is variable. Otherwise the rule the rules file
+   *  names: "basis" calls a lump sum fixed, going by the published line where there is one, so that showing a published line
+   *  another way does not change its kind, and an added line follows its own basis. "source" calls a number with a firm source fixed. */
+  function kindOf(line, o) {
+    o = o || {};
+    if ((o.flips || {})[line.id]) return o.flips[line.id];
+    if (holds(line, o.holding)) return "variable";
+    var seed = (o.seed || []).filter(function (l) { return l.id === line.id; })[0];
+    if (o.rule === "source") return (seed || line).src ? "fixed" : "variable";
+    return (seed || line).per === "total" ? "fixed" : "variable";
+  }
+  /** The cost groups as Pro-forma shows them: holding lines in a group of their own, taken out of the group that holds them in the
+   *  numbers. The total is the same. */
+  function shown(r, p, ids) {
+    var out = Object.assign({}, r.groups, { holding: 0 });
+    p.lines.forEach(function (l) { if (l.g !== "sale" && holds(l, ids)) { out.holding += r.lines[l.id] || 0; out[l.g] -= r.lines[l.id] || 0; } });
+    return out;
+  }
+  /** The cash flow card's rows by month, in dollars. stage and who are the same money, the costs of each month by what they are and
+   *  by who pays them, so they come to the same amount every month. Holding lines are a stage of their own (ids: the published list;
+   *  null leaves them in their groups). Money that is no cost is not in them and comes as marks: each closing with its net sales, and
+   *  cash put in to pay the loan off. loan: the balance at each month's end. you and project: the two rows the returns are worked from. */
+  function card(r, p, ids) {
+    var t = r.t, n = t.n, R = r.rows, hold = zeros(n), inGroup = {}, stage = [], marks = [], total = zeros(n), m;
+    COST.forEach(function (g) { inGroup[g] = zeros(n); });
+    if (ids) p.lines.forEach(function (l) { if (l.g !== "sale" && holds(l, ids)) r.by_line[l.id].forEach(function (v, i) { hold[i] += v; inGroup[l.g][i] += v; }); });
+    COST.forEach(function (g) { stage.push({ key: g, by: r.by[g].map(function (v, i) { return v - inGroup[g][i]; }) }); if (g === "soft" && ids) stage.push({ key: "holding", by: hold }); });
+    stage.push({ key: "financing", by: R.interest.map(function (v, i) { return v + (i === t.pre ? r.fee : 0); }) });
+    stage.forEach(function (s) { s.by.forEach(function (v, i) { total[i] += v; }); });
+    for (m = 0; m < n; m++) {
+      if (t.closed[m]) marks.push({ m: m, kind: "closing", v: R.net[m], units: t.closed[m] });
+      if (R.left[m] > 0.005) marks.push({ m: m, kind: "needed", v: R.left[m] });
+    }
+    return { n: n, stage: stage, who: [{ key: "equity", by: total.map(function (v, i) { return v - R.draw[i] - R.call[i]; }) }, { key: "draw", by: R.draw.slice() }, { key: "call", by: R.call.slice() }],
+      loan: R.balance.slice(), you: r.flows.you.slice(), project: r.flows.unlevered.slice(), marks: marks };
+  }
   function start(deal, cfg) { var p = deal.plan || upgrade(deal.seed, cfg, deal.filled); return deal.lines ? Object.assign({}, p, { lines: clone(deal.lines) }) : p; }
   /** A new line in a group: no amount, on the group's first basis. */
   function newLine(p, g, cfg) {
@@ -266,7 +369,7 @@
   }
 
   var api = { RULES: RULES, COST: COST, rulesOf: rulesOf, groupOf: groupOf, normal: normal, spread: spread, timeline: timeline, windowOf: windowOf, priceUnit: priceUnit, amountOf: amountOf, counted: counted, basesOf: basesOf, near: near, rebase: rebase, field: field, wrong: wrong, wrongAmount: wrongAmount,
-    check: check, shockOf: shockOf, runCase: runCase, results: results, breakEven: breakEven, grid: grid, upgrade: upgrade, start: start, newLine: newLine, empty: empty, borrowed: borrowed, atPrice: atPrice };
+    check: check, shockOf: shockOf, runCase: runCase, results: results, breakEven: breakEven, grid: grid, upgrade: upgrade, start: start, newLine: newLine, empty: empty, borrowed: borrowed, atPrice: atPrice, closeOf: closeOf, closings: closings, withTest: withTest, holds: holds, kindOf: kindOf, shown: shown, card: card };
   if (node) module.exports = api;
   else root.BudgetPlan = api;
 })(typeof window !== "undefined" ? window : globalThis);

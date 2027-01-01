@@ -106,11 +106,16 @@
     if (listAt >= n) throw new CaseError("the listing would fall after the last month of the money plan");
     added[listAt] += fixedSaleCost;
     for (m = sale0 + 1; m <= sale; m++) added[m] += model.holding_month;
+    // holding before completion: an amount a month from the month after the date of the numbers through construction end,
+    // so it never covers a month of the holding after completion. Paid like any added cost: loan first, then called
+    var holdBefore = settings.hold_before || 0, held = zeros(n);
+    for (m = now + 1; m <= Math.min(end, sale); m++) { held[m] = holdBefore; added[m] += holdBefore; }
     for (m = 0; m < n; m++) cost[m] += added[m];
 
     var fixed = null;
     if (rule !== "full") {
-      fixed = baseInterest(model);
+      // holding before completion is part of the plan's costs for the base schedule, as a cost typed on a line is
+      fixed = holdBefore ? run(model, loanCost(model).map(function (v, i) { return v + held[i]; }), sale0, null).interest : baseInterest(model);
       for (m = sale0 + 1; m <= sale; m++) fixed[m] = loan.amount * loan.rate / 12;
     }
     var r = run(model, cost, sale, fixed);
@@ -150,10 +155,21 @@
       closing: closing, closing_owner: ownCall * closing,
       break_even: allCosts / (1 - pct), break_even_land: (allCosts + land) / (1 - pct),
       project_profit: sum(project),
+      hold_before: sum(held), hold_months: Math.max(0, Math.min(end, sale) - now),
+      /* the sale and what it pays back, as the workbook's block has it. Sale costs here are the ones paid at closing: a fixed cost of
+         sale is paid at listing and sits in the cash calls. put_owner is all he put in before the sale, less what the loan handed back */
+      payback: { price: price, sale_costs: price * pct, net: net, payoff: r.balance, closing: closing, closing_owner: ownCall * closing, after: left,
+        pool: pool, credit: credit, calls: callsTotal, returned: refund, returned_owner: refund * refundShare, not_returned: Math.max(0, pool - refund),
+        split: rest, split_owner: rest * own, receives_owner: refund * refundShare + rest * own,
+        put_owner: sum(owned) + ownCall * callsTotal - loan.cash_out, put_partner: (1 - ownCall) * callsTotal, listed: fixedSaleCost },
       flows: { owner: owner, partner: partner, project: project, calls: r.calls, draws: r.draws, interest: r.interest },
       /* each cost in the month it falls, for the cash flow by month */
       by: { before: owned, hard: costs.hard.map(function (v, i) { return v + hard[i]; }), soft: costs.soft.map(function (v, i) { return v + costs.contingency[i] + (i > sale0 && i <= sale ? model.holding_month : 0); }),
-        over: zeros(n).map(function (v, i) { return i === now ? settings.cost_delta || 0 : 0; }), staging: zeros(n).map(function (v, i) { return i === listAt ? fixedSaleCost : 0; }) }
+        over: zeros(n).map(function (v, i) { return i === now ? settings.cost_delta || 0 : 0; }), staging: zeros(n).map(function (v, i) { return i === listAt ? fixedSaleCost : 0; }),
+        /* holding before completion by month. Every row of by is a cost of its own, so they add to the total cost and staging */
+        hold_before: held },
+      /* the holding a later sale adds, by month. It is inside by.soft, and is given apart for the Holding costs group */
+      hold_added: zeros(n).map(function (v, i) { return i > sale0 && i <= sale ? model.holding_month : 0; })
     };
   }
 
@@ -239,6 +255,8 @@
       var ro = xirr(o, dates, cfg && cfg.return), rp = xirr(p, dates, cfg && cfg.return);
       out[v].owner_return = ro; out[v].project_return = rp;
       out[v].flows = { owner: o, project: p };            // the dated flows behind the two returns
+      out[v].owner_keys = Core.cashKeys(o); out[v].project_keys = Core.cashKeys(p);
+      out[v].owner_money_in = roundCents(out[v].owner_keys.money_in); out[v].project_money_in = roundCents(out[v].project_keys.money_in);
       out[v].owner_value_today = roundCents(xnpv(model.discount.owner, o, dates));
       out[v].project_value_today = roundCents(xnpv(model.discount.project, p, dates));
     });
@@ -342,6 +360,34 @@
     return { model: mod, settings: set, kase: { price_change: k.price || 0, hard_add: (k.hard || 0) * mod.totals.hard, months: t.months + (k.months || 0), listing_months: t.months } };
   }
 
+  /** The cash flow card's rows by month for one result, in dollars, up to the sale month. stage and who are the same money, the costs
+   *  of each month by what they are and by who pays them, so they come to the same amount every month. Money that is no cost is not in
+   *  them and comes as marks: cash the loan hands back at loan closing, the sale with its net proceeds, and cash needed to pay the loan off.
+   *  view: "at_cost" or "at_market", which puts the land in the first month of both cash rows.
+   *  o: { now, targets: what each stage comes to in all, { before, hard, soft, holding } (the page's expected costs by group: what is over
+   *  the plan lands in the month of the numbers, as the run has it), hold_row: [first, last, dollars] of the budget's own holding row }.
+   *  draw_off: the most the draws worked out here differ from the run's own draws less the cash handed back. Zero when they tie. */
+  function card(r, view, model, o) {
+    var raw = r.raw, n = r.sale_month + 1, by = raw.by, f = raw.flows, start = model.loan.start_month, back = model.loan.cash_out || 0, now = Math.min(n - 1, o.now), marks = [], total = zeros(n), i;
+    function cut(a) { return a.slice(0, n); }
+    var before = cut(by.before), hard = cut(by.hard), soft = cut(by.soft), hold = cut(by.hold_before), row = o.hold_row, per;
+    cut(raw.hold_added).forEach(function (v, m) { soft[m] -= v; hold[m] += v; });
+    if (row && row[1] >= row[0]) { per = row[2] / (row[1] - row[0] + 1); for (i = row[0]; i <= row[1] && i < n; i++) { var x = Math.max(0, Math.min(per, soft[i])); soft[i] -= x; hold[i] += x; } }
+    var rows = { before: before, hard: hard, soft: soft, holding: hold };
+    if (o.targets) Object.keys(rows).forEach(function (k) { rows[k][now] += (o.targets[k] || 0) - sum(rows[k]); });
+    else cut(by.over).forEach(function (v, m) { soft[m] += v; });
+    var stage = [{ key: "predev", by: before }, { key: "hard", by: hard }, { key: "soft", by: soft }, { key: "holding", by: hold },
+      { key: "financing", by: cut(f.interest).map(function (v, m) { return v + (m === start ? model.loan.fee : 0); }) }, { key: "staging", by: cut(by.staging) }];
+    stage.forEach(function (s) { s.by.forEach(function (v, m) { total[m] += v; }); });
+    var call = cut(f.calls), equity = total.map(function (v, m) { return m < start ? v : 0; }), draw = total.map(function (v, m) { return m < start ? 0 : v - call[m]; }), off = 0, bal = 0;
+    cut(f.draws).forEach(function (v, m) { off = Math.max(off, Math.abs(draw[m] - (v - (m === start ? back : 0)))); });
+    if (back > 0.005) marks.push({ m: start, kind: "returned", v: back });
+    marks.push({ m: r.sale_month, kind: "closing", v: raw.net_proceeds, units: 1 });
+    if (raw.closing > 0.005) marks.push({ m: r.sale_month, kind: "needed", v: raw.closing });
+    return { n: n, stage: stage, who: [{ key: "equity", by: equity }, { key: "draw", by: draw }, { key: "call", by: call }], loan: cut(f.draws).map(function (v, m) { bal += v; return m === r.sale_month ? 0 : bal; }),
+      loan_peak: bal, you: cut(r[view].flows.owner), project: cut(r[view].flows.project), land: r[view].flows.owner[0] - r.at_cost.flows.owner[0], marks: marks, draw_off: off };
+  }
+
   /** What the owner has to bring: what stayed in when the loan closed, plus calls before the sale, plus cash at closing. Whole cents. */
   function equityOf(result, leftIn) {
     var more = result.calls_owner + result.closing_owner;
@@ -388,7 +434,7 @@
     var staging = settings.fixed_cost_of_sale || 0, rows = [
       { key: "hard", v: group(["hard"]) + (kase.hard_add || 0) },
       { key: "before", v: group(OWNER_GROUPS) },
-      { key: "soft", v: group(["soft", "contingency"]) + model.holding_month * (sale - model.sale.month) },
+      { key: "soft", v: group(["soft", "contingency"]) + model.holding_month * (sale - model.sale.month) + raw.hold_before },
       { key: "over", v: settings.cost_delta || 0 },
       { key: "loan", v: raw.interest + model.loan.fee },
       { key: "selling", v: price * settings.cost_of_sale_pct + staging }
@@ -439,7 +485,7 @@
   }
 
   var api = { typedCase: typedCase, optionCase: optionCase, monthsOf: monthsOf, equityOf: equityOf, priceAxis: priceAxis, hardAxis: hardAxis, moves: moves, saleMoney: saleMoney, atRate: atRate, roundCents: roundCents, monthOf: monthOf, spreadChange: spreadChange, baseInterest: baseInterest, caseOf: caseOf, runCase: runCase, shown: shown,
-    xnpv: xnpv, xirr: xirr, results: results, grid: grid, checkPrice: checkPrice, monthsLater: monthsLater, disagreements: disagreements, CaseError: CaseError };
+    xnpv: xnpv, xirr: xirr, results: results, card: card, grid: grid, checkPrice: checkPrice, monthsLater: monthsLater, disagreements: disagreements, CaseError: CaseError };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetProforma = api;
 })(typeof window !== "undefined" ? window : globalThis);

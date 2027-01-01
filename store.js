@@ -96,19 +96,23 @@
   // ---------------------------------------------------------------- the options of a project, one of them on screen
   /** The options as the page lists them: { list: [{ name, inputs, follows }], at: the name on screen }.
    *  seed: { name, inputs }, the published numbers. An option that follows holds no inputs of its own: it is the seed, and moves with
-   *  a refresh. A project whose options were last saved by 1.1.0 or earlier (nothing in `at`) lists the seed first, then what was
-   *  saved, then a deal typed and never saved. */
+   *  a refresh. A project with nothing in `at` (the browser keeps nothing on screen for it yet, or it was last saved by 1.1.0 or
+   *  earlier) lists the seed first, then what was saved, then a deal typed and never saved. Only a saved option that follows under the
+   *  seed's own name is the seed: one a copy brought. Any other sits beside it, so what is on screen never goes. */
   function optionsOf(store, p, seed) {
-    var saved = listOf(store, p), list, deal, same, name, price;
+    var saved = listOf(store, p), list, deal, same, name, price, typed, kept;
     if (store.at[p]) {
       list = saved.map(function (o) { return o.follows ? { name: o.name, inputs: clone(seed.inputs), follows: true } : clone(o); });
       if (!list.length) list = [{ name: seed.name, inputs: clone(seed.inputs), follows: true }];
       return { list: list, at: list.some(function (o) { return o.name === store.at[p]; }) ? store.at[p] : list[0].name };
     }
-    name = seed.name; for (var i = 2; find(store, p, name); i++) name = seed.name + " (" + i + ")";
-    list = [{ name: name, inputs: clone(seed.inputs), follows: true }].concat(clone(saved));
-    deal = store.deals[p]; price = store.prices[p];
-    if (typeof price === "number" && price !== seed.inputs.price) { list[0] = { name: name, inputs: Object.assign({}, seed.inputs, { price: price }) }; }
+    price = store.prices[p]; typed = typeof price === "number" && price !== seed.inputs.price;
+    kept = typed ? null : saved.filter(function (o) { return o.follows && o.name.toLowerCase() === seed.name.toLowerCase(); })[0];
+    saved = saved.filter(function (o) { return o !== kept; }).map(function (o) { return o.follows ? { name: o.name, inputs: clone(seed.inputs), follows: true } : clone(o); });
+    name = seed.name; if (kept) name = kept.name; else for (var i = 2; find(store, p, name); i++) name = seed.name + " (" + i + ")";
+    list = [{ name: name, inputs: clone(seed.inputs), follows: true }].concat(saved);
+    deal = store.deals[p];
+    if (typed) { list[0] = { name: name, inputs: Object.assign({}, seed.inputs, { price: price }) }; }
     if (!deal) return { list: list, at: name };
     same = saved.filter(function (o) { return sameInputs(o.inputs, deal.inputs); })[0];
     if (!same && deal.changed) {
@@ -134,6 +138,12 @@
       if (o.name !== name) return o;
       return sameInputs(inputs, seed.inputs) ? { name: o.name, inputs: {}, saved_at: now || "", follows: true } : { name: o.name, inputs: clone(inputs), saved_at: now || "" };
     });
+    return out;
+  }
+  /** Put an option back on the published numbers, as Reset and the Undo of its first change do. */
+  function follow(store, p, name) {
+    var out = clone(store);
+    out.options[p] = listOf(out, p).map(function (o) { return o.name === name ? { name: o.name, inputs: {}, saved_at: o.saved_at || "", follows: true } : o; });
     return out;
   }
   /** A copy of an option right after it, on screen under the next free name. */
@@ -240,33 +250,61 @@
     return { ok: true, store: out, name: to };
   }
 
-  /** The text of a copy file: every option, every note and every done mark. The key and the pick stay in the browser. */
-  function copyText(store, now) {
-    var options = {};                                     // an option that only follows the published numbers holds nothing to keep
-    Object.keys(store.options).forEach(function (p) { var l = store.options[p].filter(function (o) { return !o.follows; }); if (l.length) options[p] = l; });
-    return JSON.stringify({ kind: KIND, schema: SCHEMA, saved_at: now || "", options: options, notes: store.notes, deals: store.deals, done: store.done || {}, names: store.names || {}, own: store.own || [] }, null, 1);
+  /** The text of a copy file: every option, every note and every done mark. The key and the pick stay in the browser.
+   *  side: what is kept beside the options (tests, flipped marks, locks), as BudgetSide.forCopy gives it. An option that only follows
+   *  the published numbers holds nothing to keep, unless a test or a mark is kept beside it: then its name goes under `following`, a key
+   *  an earlier version of the page does not read, so that page never brings back an option with no inputs. */
+  function copyText(store, now, side) {
+    var options = {}, following = {}, out;
+    Object.keys(store.options).forEach(function (p) {
+      var l = store.options[p].filter(function (o) { return !o.follows; });
+      if (l.length) options[p] = l;
+    });
+    /* every option with a test or a mark goes in: one that is not written out above is listed by name, also when the browser keeps no option for it yet */
+    if (side) ["tests", "flips"].forEach(function (k) {
+      if (isObject(side[k])) Object.keys(side[k]).forEach(function (p) { Object.keys(side[k][p]).forEach(function (name) {
+        if (!(options[p] || []).some(function (o) { return o.name === name; }) && (following[p] || []).indexOf(name) < 0) (following[p] = following[p] || []).push(name);
+      }); });
+    });
+    out = { kind: KIND, schema: SCHEMA, saved_at: now || "", options: options, notes: store.notes, deals: store.deals, done: store.done || {}, names: store.names || {}, own: store.own || [] };
+    if (side) { out.following = following; out.side = side; }
+    return JSON.stringify(out, null, 1);
   }
 
   /** Add a copy file's options and notes to what is there. Nothing already there is replaced: an option the same in name and
    *  inputs is skipped, a clash of names with different inputs keeps both, and a note already there word for word is skipped.
    *  Returns { ok: false, why } for a file that is not a copy, else { ok, store, added: { options: [[project, name]], notes: [text], done: [[project, id]] }, skipped }. */
-  function bringBack(store, text) {
+  function bringBack(store, text, differs, carries) {
     var raw;
     try { raw = JSON.parse(text); } catch (e) { raw = null; }
     if (!isObject(raw) || raw.kind !== KIND) return { ok: false, why: "That file is not a copy saved from this app, so nothing was changed." };
     if (raw.schema !== 1 && raw.schema !== SCHEMA) return { ok: false, why: "That copy was saved by a newer version of the app, so nothing was changed." };
-    var out = clone(store), added = { options: [], notes: [], done: [] }, skipped = 0, options = cleanOptions(raw.options);
+    var out = clone(store), added = { options: [], notes: [], done: [] }, map = [], skipped = 0, options = cleanOptions(raw.options);
+    /* differs(project, the name in the copy, the name here): true when the copy's option carries another test or other marks than
+       the one here, so the two are not the same option even with the same inputs. An option that follows the published numbers
+       comes back following: the copy lists it by name, with no inputs. */
+    /* carries(project, name): true when the option here has a test or marks. The published option is on screen also when the browser
+       keeps nothing for it, so one with a test of its own is a clash of names like any other, and keeps its test. */
+    function other(p, there, here) { return typeof differs === "function" && differs(p, there, here) === true; }
+    function same(x, o) { return !!x.follows === !!o.follows && (o.follows || sameInputs(x.inputs, o.inputs)); }
+    if (isObject(raw.following)) Object.keys(raw.following).forEach(function (p) {
+      (Array.isArray(raw.following[p]) ? raw.following[p] : []).forEach(function (n) {
+        if (typeof n === "string" && n.trim() && !(options[p] || []).some(function (o) { return o.name === n.trim(); })) (options[p] = options[p] || []).push({ name: n.trim(), inputs: {}, saved_at: "", follows: true });
+      });
+    });
     Object.keys(options).forEach(function (p) {
       options[p].forEach(function (o) {
-        var had = find(out, p, o.name);
-        if (had && sameInputs(had.inputs, o.inputs)) { skipped++; return; }
+        var had = find(out, p, o.name), unkept = !had && typeof carries === "function" && carries(p, o.name) === true;
+        if (unkept) had = { name: o.name, inputs: {}, saved_at: "", follows: true };
+        if (had && same(had, o) && !other(p, o.name, had.name)) { skipped++; return; }
         // a clash of names with different inputs keeps both; a second round finds the copy already kept under its new name
-        var twin = listOf(out, p).filter(function (x) { return x.name.toLowerCase().indexOf(o.name.toLowerCase() + " (") === 0 && sameInputs(x.inputs, o.inputs); })[0];
+        var twin = listOf(out, p).filter(function (x) { return x.name.toLowerCase().indexOf(o.name.toLowerCase() + " (") === 0 && same(x, o) && !other(p, o.name, x.name); })[0];
         if (had && twin) { skipped++; return; }
+        if (unkept) { out.options[p] = out.options[p] || []; out.options[p].push(had); }   // now that there are two, the one here is kept too
         var name = had ? freeName(out, p, o.name) : o.name;
         out.options[p] = out.options[p] || [];
-        out.options[p].push({ name: name, inputs: o.inputs, saved_at: o.saved_at });
-        added.options.push([p, name]);
+        out.options[p].push(Object.assign({ name: name, inputs: o.follows ? {} : o.inputs, saved_at: o.saved_at }, o.follows ? { follows: true } : null));
+        added.options.push([p, name]); map.push([p, o.name, name]);
       });
     });
     cleanNotes(raw.notes).forEach(function (n) {
@@ -283,7 +321,7 @@
       if (out.done[p] && out.done[p][id]) { skipped++; return; }
       (out.done[p] = out.done[p] || {})[id] = done[p][id]; added.done.push([p, id]);
     }); });
-    return { ok: true, store: out, added: added, skipped: skipped };
+    return { ok: true, store: out, added: added, skipped: skipped, map: map, side: isObject(raw.side) ? raw.side : null };
   }
 
   /** Undo of Bring back a copy: takes out only what it added. */
@@ -302,7 +340,7 @@
     return out;
   }
 
-  var api = { SCHEMA: SCHEMA, KIND: KIND, empty: empty, read: read, sameInputs: sameInputs, find: find, freeName: freeName, saveOption: saveOption, restoreOption: restoreOption, optionsOf: optionsOf, begin: begin, choose: choose, edit: edit, duplicate: duplicate, remove: remove, putBack: putBack, nameProject: nameProject, addProject: addProject, removeProject: removeProject, putBackProject: putBackProject,
+  var api = { SCHEMA: SCHEMA, KIND: KIND, empty: empty, read: read, sameInputs: sameInputs, find: find, freeName: freeName, saveOption: saveOption, restoreOption: restoreOption, optionsOf: optionsOf, begin: begin, choose: choose, edit: edit, follow: follow, duplicate: duplicate, remove: remove, putBack: putBack, nameProject: nameProject, addProject: addProject, removeProject: removeProject, putBackProject: putBackProject,
     deleteOption: deleteOption, renameOption: renameOption, copyText: copyText, bringBack: bringBack, undoBringBack: undoBringBack };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetStore = api;

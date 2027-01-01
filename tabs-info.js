@@ -41,9 +41,13 @@
   function savingsCard(ctx) {
     var S = ctx.data.insight && ctx.data.insight.savings, KIND = { twice: "Looks counted twice", finished: "Looks finished" };
     if (!S) return null;
+    /* a row that a final lock covers is out of the possible list and total: it shows once, as locked */
+    var K = T.locked(ctx), all = S; S = Object.assign({}, all, { rows: K.possible.rows, possible: K.possible.total });
     return U.box("savings", { title: "Possible savings", tag: U.tagFor("savings"), cls: "side-save", corner: el("b", { class: S.possible ? "qm" : null, text: (S.possible ? "-" : "") + U.usdPlain(S.possible) }) }, S.rows.length ? U.table("tight", [th("What"), th("Amount", true)], S.rows.map(function (r) {
       return el("tr", { "data-saving": r.id }, el("td", null, r.text || r.label, r.confirmed ? U.mini("confirmed by " + r.confirmed, "good") : null, r.confirmed ? el("div", { class: "sm mut", text: !r.to_allowance ? "Out of EAC." : r.to_allowance >= r.amount ? "Back in the allowance, which EAC still counts as spent." : U.usdPlain(r.to_allowance) + " is back in the allowance, and the rest is out of EAC." }) : null, el("div", { class: "sm mut", text: (KIND[r.kind] || "") + (r.text && r.label ? ", on " + r.label : "") + ". " + (r.source || "") })), U.num(r.amount));
     }).concat([el("tr", { class: "total" }, td(S.confirmed ? "Still possible, in no number" : "In all, in no number yet"), U.num(S.possible)), S.confirmed ? el("tr", { class: "total" }, td("Confirmed"), U.num(S.confirmed)) : null]), "savings") : U.note("None found."),
+      K.rules && K.savings.rows.length ? [el("h4", { text: "Locked savings" }), U.table("tight", [th("Line locked final"), th("Budget less billed or paid", true)], K.savings.rows.map(function (r) { return el("tr", { "data-locked": r.key }, el("td", null, r.label, r.late ? U.mini(K.rules.late, "warn") : null), U.num(r.v)); }).concat([el("tr", { class: "total" }, td("Locked savings, your call"), U.num(K.savings.total))]), "locked"),
+        el("p", { class: "sm mut" }, K.rules.savings_note + (K.possible.less ? " " + U.usdPlain(K.possible.less) + " left the possible savings above, so nothing shows twice." : "") + " ", U.button("The list, on Overview", function () { ctx.go("overview"); var list = document.getElementById("lock-list"); if (list) list.scrollIntoView({ block: "center" }); }, "link"))] : null,
       T.savingLines(ctx, "Draws and loan"));
   }
   function actCard(ctx) {
@@ -69,11 +73,11 @@
   }
   T.risks = function (ctx) {
     var D = ctx.data, O = D.overruns;
-    var S = D.insight && D.insight.savings, used = O.allowance - O.allowance_left, t = T.costs(ctx).show;
+    var S = D.insight && D.insight.savings, used = O.allowance - O.allowance_left, t = T.costs(ctx).show, PL = S ? T.locked(ctx).possible : null;
     return [U.band([
       U.key({ id: "overruns", big: true, label: "Risks to budget, priced", tag: U.tagFor("overruns"), value: U.usdPlain(O.all_base), title: U.exact(O.all_base), sub: [O.all_high !== undefined ? ["Up to ", usd(O.all_high), ". "] : null, O.est_base ? [usd(O.est_base), " of it is not confirmed"] : "All confirmed"] }),
       U.key({ id: "unpriced", label: "Risks with no price yet", tag: U.tagFor("unpriced"), asks: O.unpriced.length > 0, value: String(O.unpriced.length), sub: "In no number, so the total is a floor" }),
-      S ? U.key({ id: "risk-savings", label: "Possible savings", tag: U.tagFor("savings"), asks: S.possible > 0, value: U.usdPlain(S.possible), title: U.exact(S.possible), sub: ["Not taken out of EAC. ", S.confirmed ? [usd(S.confirmed), " more is confirmed"] : "None confirmed"] }) : null,
+      S ? U.key({ id: "risk-savings", label: "Possible savings", tag: U.tagFor("savings"), asks: PL.total > 0, value: U.usdPlain(PL.total), title: U.exact(PL.total), sub: ["Not taken out of EAC. ", S.confirmed ? [usd(S.confirmed), " more is confirmed"] : "None confirmed"] }) : null, T.lockedKey(ctx, "risk-locked"),
       U.key({ id: "allowance", label: "Allowance left to absorb risks", tag: U.tagFor("allowance_left"), value: U.usdPlain(O.allowance_left), title: U.exact(O.allowance_left), sub: ["of ", usd(O.allowance), used > 0 ? [". Overruns took ", U.usdOf(L.whole(O.allowance) * 100 - L.whole(O.allowance_left) * 100, used)] : null] }),
       U.key({ id: "risk-eac", label: "EAC against budget", tag: U.tagFor("eac"), value: t.vac === 0 ? "On budget" : U.usdPlain(Math.abs(t.vac) * 100) + (t.vac < 0 ? " over" : " under"), title: U.exact(Math.abs(D.budget.budget - D.budget.expected)), tone: t.vac < 0 ? "badt" : t.vac > 0 ? "goodt" : "", sub: ["EAC ", U.usdOf(t.e * 100, D.budget.expected)] })], "five"),
       el("div", { class: "riskgrid" }, actCard(ctx), el("div", { class: "stack risks-side" }, costCard(ctx), overCard(ctx)), el("div", { class: "stack save-side" }, savingsCard(ctx), askCard(ctx)))];
@@ -121,6 +125,20 @@
           }, "link"));
       })) : U.note("No notes yet."));
   }
+  /** A locked line by the name Budget shows, when it is a line of the project on screen. Null for another project: its lines are not loaded. */
+  function lockName(ctx, p, k) {
+    var D = ctx.data, found = null;
+    if (!D || D.id !== p) return null;
+    if (k.indexOf("row:") === 0) ((D.budget || {}).groups || []).forEach(function (g) { (g.rows || []).forEach(function (x) { if (x.key === k.slice(4)) found = x.label; }); });
+    else if (k.indexOf("line:") === 0) ((D.contract || {}).lines || []).forEach(function (x) { if (x.code === k.slice(5)) found = x.code + " " + x.line; });
+    return found || k;
+  }
+  /** Where locks that came back sit: the lines of the project on screen by name, and for another project how many on which. */
+  function lockPlaces(ctx, locks) {
+    var names = locks.filter(function (l) { return l.name; }).map(function (l) { return l.name; }).sort(), others = {};
+    locks.forEach(function (l) { if (!l.name) others[l.p] = (others[l.p] || 0) + 1; });
+    return names.concat(Object.keys(others).map(function (p) { return others[p] + " on " + ctx.projectName(p); })).join(", ");
+  }
   function copiesCard(ctx) {
     var store = ctx.store(), count = Object.keys(store.options).reduce(function (a, p) { return a + store.options[p].length; }, 0);
     var file = el("input", { type: "file", id: "copy-file", accept: ".json,application/json", class: "hidden", onchange: function (e) {
@@ -129,13 +147,23 @@
       var reader = new FileReader();
       reader.onload = function () {
         var result = null;
-        ctx.mutate(function (s) { result = S.bringBack(s, String(reader.result)); return result.ok ? result.store : null; });
+        var Sd = window.BudgetSide, before = ctx.side(), text = String(reader.result), copy = null;
+        try { copy = (JSON.parse(text) || {}).side || null; } catch (err) { copy = null; }
+        ctx.mutate(function (s) { result = S.bringBack(s, text, function (p, there, here) { return Sd.differs(before, copy, p, there, here); }, function (p, name) { return Object.keys(Sd.testOf(before, p, name)).length + Object.keys(Sd.flipsOf(before, p, name)).length > 0; }); return result.ok ? result.store : null; });
         if (!result.ok) ctx.say(result.why);
         else {
-          var added = result.added, marks = (added.done || []).length, n = added.options.length + added.notes.length + marks;
-          ctx.say(n ? "Brought back " + C.plural(added.options.length, "option", "options") + " and " + C.plural(added.notes.length, "note", "notes") + (marks ? " and " + C.plural(marks, "done mark", "done marks") : "") + ". " + (result.skipped ? result.skipped + " already here and skipped. " : "") + "Nothing already here was replaced."
+          /* tests, marks and locks come back beside the options they belong to; a lock already here stays as it is */
+          var next = before;
+          if (result.side) ctx.mutateSide(function (x) { next = Sd.bring(x, result.side, result.map); return next; });
+          /* a lock that came back goes to the next refresh, so it is counted, named and undone like anything else brought back */
+          var locks = [];
+          Object.keys(next.locks || {}).forEach(function (p) { Object.keys(next.locks[p]).forEach(function (k) { if (!((before.locks || {})[p] || {})[k]) locks.push({ p: p, name: lockName(ctx, p, k) }); }); });
+          var added = result.added, marks = (added.done || []).length, n = added.options.length + added.notes.length + marks, all = n + locks.length;
+          var lockWords = locks.length ? C.plural(locks.length, "Budget lock", "Budget locks") + " (" + lockPlaces(ctx, locks) + ")" : "";
+          ctx.say(n ? "Brought back " + C.plural(added.options.length, "option", "options") + " and " + C.plural(added.notes.length, "note", "notes") + (marks ? " and " + C.plural(marks, "done mark", "done marks") : "") + (lockWords ? " and " + lockWords : "") + ". " + (result.skipped ? result.skipped + " already here and skipped. " : "") + "Nothing already here was replaced."
+            : locks.length ? "Brought back " + lockWords + ". Nothing already here was replaced."
             : "Everything in that copy is already here, so nothing was added.");
-          if (n) ctx.offerUndo("Brought back " + n + (n === 1 ? " item." : " items."), function () { ctx.mutate(function (s) { return S.undoBringBack(s, added); }); });
+          if (all) ctx.offerUndo("Brought back " + all + (all === 1 ? " item." : " items."), function () { ctx.mutate(function (s) { return S.undoBringBack(s, added); }); if (result.side) ctx.mutateSide(function () { return before; }); });
         }
         ctx.render();
       };
@@ -143,8 +171,8 @@
       reader.readAsText(f);
       e.target.value = "";
     } });
-    return U.box("copies", { title: "Save a copy, Bring back a copy" }, el("p", { class: "sm mut", text: "A copy is a file with every option, note, done mark and project you added: " + C.plural(count, "option", "options") + " and " + C.plural(store.notes.length, "note", "notes") + " now. Bring back a copy adds to what is here and replaces nothing." }),
-      el("div", { class: "cardbar" }, U.button("Save a copy", function () { saveFile("development-budget-proforma-copy-" + ctx.today() + ".json", S.copyText(ctx.store(), stamp())); ctx.say("A copy was saved to your downloads."); ctx.render(); }, "btn"),
+    return U.box("copies", { title: "Save a copy, Bring back a copy" }, el("p", { class: "sm mut", text: "A copy is a file with every option with its test values and marks, every note, done mark, Budget lock and project you added: " + C.plural(count, "option", "options") + " and " + C.plural(store.notes.length, "note", "notes") + " now. Bring back a copy adds to what is here and replaces nothing." }),
+      el("div", { class: "cardbar" }, U.button("Save a copy", function () { saveFile("development-budget-proforma-copy-" + ctx.today() + ".json", S.copyText(ctx.store(), stamp(), window.BudgetSide.forCopy(ctx.side()))); ctx.say("A copy was saved to your downloads."); ctx.render(); }, "btn"),
         U.button("Bring back a copy", function () { document.getElementById("copy-file").click(); }, "btn"), file));
   }
 

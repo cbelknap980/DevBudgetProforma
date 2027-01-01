@@ -54,7 +54,7 @@
       });
     });
     if (sale) rows.push(el("div", { class: "row salerow", id: "sale-row" }, el("div", { class: "nm" }, el("span", { class: "nt b", text: "Listed to sold" }), el("span", { class: "c", text: (sale.listing ? C.usDate(sale.listing) + " to " : "") + C.usDate(sale.date) })), el("div", { class: "tr" }, sale.listing ? bar("market", sale.listing, sale.date, "Listed to sold\n" + C.usDate(sale.listing) + " to " + C.usDate(sale.date) + (sale.months ? "\nThe money plan sells " + C.usDate(sale.plan) : "\nThe money plan's dates")) : null,
-      el("span", { class: "saleflag", style: "right:calc(" + (100 - at(day(sale.listing || sale.date) + (sale.listing ? 0 : 1))).toFixed(3) + "% + 4px)", text: "Sale " + C.usDate(sale.date) }))));
+      el("span", { class: "saleflag", style: "right:" + (100 - at(day(sale.date) + 1)).toFixed(3) + "%", text: "Sale " + C.usDate(sale.date) }))));
     var ds = L.decisions(L.newsOf(ctx.data).decisions, ctx.done(), today).filter(function (d) { return d.state !== "done" && (!o.near || (day(d.due) >= a && day(d.due) < b)); });
     if (ds.length) rows.push(el("div", { class: "row dues" }, el("div", { class: "nm" }, el("span", { class: "nt b", text: "Decisions due" })), el("div", { class: "tr" }, ds.map(function (d) {
       return el("span", { class: "dm" + (d.state === "overdue" ? " late" : ""), tabindex: "0", style: "left:" + at(day(d.due) + 0.5).toFixed(2) + "%", "data-t": d.text + "\nDue " + C.usDate(d.due) + (d.state === "overdue" ? ", no answer found" : "") + (d.detail ? "\n" + d.detail : "") });
@@ -240,7 +240,7 @@
     var s = T.sale && T.sale(ctx), after, early;
     if (!s) return null;
     after = s.after;
-    early = after < 0 ? [el("b", { class: "badt", id: "sale-early", text: U.days(-after, "day", "days") + " before the finish. " }), s.fits > s.months ? [U.button("Use the schedule, +" + s.fits, function () { s.set(s.fits); ctx.render(); }, "link", "The newest schedule finishes " + U.days(s.fits, "month", "months") + " after the money plan's construction end."), ". "] : null] : null;
+    early = after < 0 ? [el("b", { class: "badt", id: "sale-early", text: U.days(-after, "day", "days") + " before the finish. " }), s.fits > s.months ? [U.button("Use the schedule, +" + s.fits, function () { s.set(s.fits); ctx.render(); }, "link", T.fitsWords(ctx)), ". "] : null] : null;
     var box = el("select", { class: "cellin", id: "sale-date", "data-f": "sale-date", "aria-label": "Sale date", onchange: function (e) { s.set(e.target.value); ctx.render(); } }, s.list.map(function (p) { var o = el("option", { value: p[0], text: p[1] }); if (p[0] === String(s.months)) o.selected = true; return o; }));
     var name = s.many ? [T.plan.dot(s.tone), s.option + ". "] : null;
     return el("div", { class: "key saledate", id: "key-sale" }, el("div", { class: "k" }, el("label", { for: "sale-date", text: "Sale date" }), el("span", { class: "tag inp", text: "Input" })), el("div", { class: "v" }, box),

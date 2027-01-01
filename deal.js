@@ -107,15 +107,15 @@
       r.yourIn.push(e + (m < s.loan_start ? 1 : 1 - s.partner_calls) * (call + left)); r.closed.push(s.closed[m]);
     }
     var refunded = sum(r.cashIn) - s.land_out, yourShare = refunded ? (sum(r.yourIn) - s.land_out) / refunded : 1;
-    var yourDist = [], yourFlow = [], gcFlow = [], cum = 0, before = 0, peak = -Infinity, inSoFar = 0, outSoFar = 0;
+    var yourDist = [], yourFlow = [], gcFlow = [], refund = [], yourRefund = [], cum = 0, before = 0, peak = -Infinity, inSoFar = 0, outSoFar = 0;
     for (m = 0; m < n; m++) {
       cum += r.dist[m];
       var ref = Math.min(cum, refunded) - before; before = Math.min(cum, refunded);
       var mine = ref * yourShare + (r.dist[m] - ref) * (1 - s.partner_profit);
-      yourDist.push(mine); yourFlow.push(mine - r.yourIn[m]); gcFlow.push((r.dist[m] - mine) - (r.cashIn[m] - r.yourIn[m]));
+      yourDist.push(mine); refund.push(ref); yourRefund.push(ref * yourShare); yourFlow.push(mine - r.yourIn[m]); gcFlow.push((r.dist[m] - mine) - (r.cashIn[m] - r.yourIn[m]));
       inSoFar += r.yourIn[m]; outSoFar += mine; peak = Math.max(peak, inSoFar - outSoFar);
     }
-    return { rows: r, yourDist: yourDist, yourFlow: yourFlow, gcFlow: gcFlow, peak: peak, project: sum(r.dist) - sum(r.cashIn) };
+    return { rows: r, yourDist: yourDist, yourFlow: yourFlow, gcFlow: gcFlow, peak: peak, project: sum(r.dist) - sum(r.cashIn), refund: refund, yourRefund: yourRefund, land_out: s.land_out };
   }
 
   function npvMonthly(rate, flows) { var t = 0; for (var i = 0; i < flows.length; i++) t += flows[i] / Math.pow(1 + rate, i); return t; }

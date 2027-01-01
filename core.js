@@ -223,7 +223,32 @@
     return typed + " here means " + typed + "%. For " + +(value * 10000).toFixed(4) + "%, type " + +(value * 10000).toFixed(4) + ".";
   }
 
-  var api = { shortAmount: shortAmount, typedAsShare: typedAsShare, money: money, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, axisLabels: axisLabels, sortBy: sortBy, change: change,
+  /** What a row of cash flows by month says, for the cash flow card and the returns worked from it:
+   *  peak and peak_month  the lowest point of the running total (most money in) and its month, null when it never goes below zero
+   *  back_month           the last month in which the running total rises to zero or above and stays there to the end, null when it ends below
+   *  end                  where the running total ends: the row's total
+   *  money_in, money_back the total of the months below zero and of the months above, the way the workbook's returns count a multiple */
+  function cashKeys(flows) {
+    var run = [], t = 0, peak = 0, at = null, i, inn = 0, back = 0;
+    for (i = 0; i < flows.length; i++) { t += flows[i]; run.push(t); if (t < peak - 0.005) { peak = t; at = i; } if (flows[i] < 0) inn -= flows[i]; else back += flows[i]; }
+    var month = null;
+    if (flows.length && t >= -0.005) { month = flows.length - 1; while (month > 0 && run[month - 1] >= -0.005) month--; }
+    return { peak: at === null ? 0 : -peak, peak_month: at, back_month: month, end: t, running: run, money_in: inn, money_back: back };
+  }
+  /** One click of an up or down button. table: the steps by size, smallest first, [{ under, step }, ..., { step }]. The step is the one
+   *  for the number before the click. A size where the step changes belongs to the larger step going up and to the smaller going down,
+   *  and a click down never crosses it: it stops on it. low and high are the limits of the box. */
+  function step(v, dir, table, low, high) {
+    var i, floor = null, eps = 1e-9;
+    for (i = 0; i < table.length - 1; i++) { if (dir > 0 ? v < table[i].under - eps : v <= table[i].under + eps) break; floor = table[i].under; }
+    var out = v + (dir > 0 ? 1 : -1) * table[i].step;
+    if (dir < 0 && floor !== null && out < floor) out = floor;
+    out = +out.toFixed(6);
+    if (low !== undefined && low !== null && out < low) out = low;
+    if (high !== undefined && high !== null && out > high) out = high;
+    return out;
+  }
+  var api = { cashKeys: cashKeys, step: step, shortAmount: shortAmount, typedAsShare: typedAsShare, money: money, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, axisLabels: axisLabels, sortBy: sortBy, change: change,
     parseMoney: parseMoney, roundCents: roundCents, wholeCents: wholeCents, ageDays: ageDays, search: search, usDate: usDate, addMonths: addMonths, monthName: monthName, shortDate: shortDate,
     percent: percent, plural: plural, sourceProblem: sourceProblem, dataProblem: dataProblem, indexProblem: indexProblem, tabsFor: tabsFor, fill: fill, DATA_SCHEMA: 2 };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

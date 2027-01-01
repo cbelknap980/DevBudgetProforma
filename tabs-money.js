@@ -9,7 +9,26 @@
   function lower(t) { return t.charAt(0).toLowerCase() + t.slice(1); }
   function upper(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
   /** The whole budget as a tree with the dollars each row shows, worked out once for each data file. */
-  T.costs = function (ctx) { if (ctx.costsFor !== ctx.data) { ctx.costsFor = ctx.data; ctx.costs = L.budgetTree(ctx.data); } return ctx.costs; };
+  T.costs = function (ctx) {
+    if (ctx.costsFor !== ctx.data) {
+      ctx.costsFor = ctx.data; ctx.costs = L.budgetTree(ctx.data);
+      /* a lock whose line the published numbers now call finished has done its work */
+      var Sd = window.BudgetSide, id = ctx.data.id, done = ctx.data.budget.lock ? L.locksDone(ctx.costs, Sd.locksOf(ctx.side(), id)) : [];
+      if (done.length) ctx.mutateSide(function (x) { return Sd.settle(x, id, done); });
+    }
+    return ctx.costs;
+  };
+  /** The locks on Budget lines and what they come to. rules is null on numbers built before the lock, and then nothing is offered. */
+  T.locked = function (ctx) {
+    var D = ctx.data, rules = D.budget.lock || null, locks = rules ? window.BudgetSide.locksOf(ctx.side(), D.id) : {}, tree = T.costs(ctx), S = D.insight && D.insight.savings;
+    return { rules: rules, locks: locks, savings: L.lockedSavings(tree, locks), list: L.lockList(tree, locks), possible: S ? L.possibleLess(S, locks) : null };
+  };
+  /** The key number for Locked savings, the same on Budget and on Risks and actions. Null with no line locked final. */
+  T.lockedKey = function (ctx, id) {
+    var K = T.locked(ctx);
+    if (!K.rules || !K.savings.rows.length) return null;
+    return U.key({ id: id, label: "Locked savings", tag: el("span", { class: "tag call", title: K.rules.savings, text: "Your call" }), value: U.usdPlain(K.savings.total), title: U.exact(K.savings.total), sub: C.plural(K.savings.rows.length, "line", "lines") + " locked final. " + K.rules.savings_note });
+  };
   /** What a card says when the numbers on file were built before the card existed. */
   T.later = function () { return U.note("Shows after the next refresh. These numbers were built by an earlier version."); };
 
@@ -48,11 +67,22 @@
     var steps = ctx.data.update_steps, folded = !!ctx.store().strip;
     if (!steps || !steps.length) return null;
     function set(v) { ctx.mutate(function (s) { s.strip = v; return s; }); ctx.render(); }
-    if (folded) return el("section", { class: "card proc folded", "data-card": "steps" }, el("b", { text: "To update the numbers" }), el("span", { class: "mut", text: steps.length + " steps" }), U.button("Show", function () { set(false); }, "link", "Show the steps"));
-    return el("section", { class: "card proc", "data-card": "steps" }, el("b", { class: "proc-h", text: "To update" }), steps.map(function (x, i) {
+    /* the locked lines that wait for the refresh are a block of their own under the steps, folded or not */
+    if (folded) return el("section", { class: "card proc folded", "data-card": "steps" }, el("div", { class: "proc-row" }, el("b", { text: "To update the numbers" }), el("span", { class: "mut", text: steps.length + " steps" }), U.button("Show", function () { set(false); }, "link", "Show the steps")), lockStep(ctx));
+    return el("section", { class: "card proc", "data-card": "steps" }, el("div", { class: "proc-row" }, el("b", { class: "proc-h", text: "To update" }), steps.map(function (x, i) {
       return [i ? el("span", { class: "ar", "aria-hidden": "true", text: "→" }) : null, el("div", { class: "st" }, el("span", { class: "n", text: String(i + 1) }), el("div", { class: "t" }, el("div", { class: "b", text: x.title }),
         el("div", { class: "sm mut" }, el("span", { class: "words", text: x.copy ? "\u201c" + x.text + "\u201d" : x.text }), x.copy ? [" ", U.button("Copy", function () { T.copyText(ctx, x.text, "Copied: " + x.text); }, "link copystep", "Copy these words")] : null)))];
-    }), U.button("Hide", function () { set(true); }, "link", "Fold the steps to one line"));
+    }), U.button("Hide", function () { set(true); }, "link", "Fold the steps to one line")), lockStep(ctx));
+  }
+  /** The lines locked final on the page, to hand to the next refresh: line and date, no amount. */
+  function lockStep(ctx) {
+    var K = T.locked(ctx);
+    if (!K.rules || !K.list.keys.length) return null;
+    /* only the locks the published numbers have not taken up yet */
+    var text = window.BudgetSide.lockText(ctx.side(), ctx.data.id, K.list.labels).split("\n").filter(function (line) { return K.list.keys.some(function (k) { return line.slice(-k.length - 2) === "[" + k + "]"; }); }).join("\n");
+    return el("div", { class: "locklist", id: "lock-list" }, el("b", { text: C.plural(K.list.keys.length, "line", "lines") + " locked final on Budget" }), el("span", { class: "sm mut", text: " Paste this with the update, and the refresh marks them finished. " }),
+      U.button("Copy", function () { T.copyText(ctx, text, C.plural(K.list.keys.length, "locked line", "locked lines") + " copied."); }, "link copystep", "Copy the list: line and date, no amount"),
+      el("ul", { class: "sm mut" }, K.list.keys.map(function (k) { return el("li", { "data-lock": k, text: K.list.labels[k] + ", locked " + C.usDate(K.locks[k].date) }); })));
   }
   T.steps = strip;
 
@@ -65,6 +95,10 @@
   function keys(ctx) {
     var D = ctx.data, h = D.headline, I = D.insight, s = D.schedule, t = T.costs(ctx).show, sl = T.scheduleLead(ctx), weeks = Math.floor((C.ageDays(s.newest.date, ctx.today()) || 0) / 7), n = I && I.interest, S = I && I.savings;
     var parts = n ? U.together(n.charged, [n.confirmed, n.unconfirmed]) : null;
+    /* a row that a final lock covers is out of the possible total and count here too, as on Risks and actions: it shows once, as locked */
+    var K = S ? T.locked(ctx) : null, allS = S;
+    if (K && K.rules && K.possible) S = Object.assign({}, allS, { rows: K.possible.rows, possible: K.possible.total });
+    var lockedWords = K && K.rules && K.possible && K.possible.less ? " " + U.usdPlain(K.possible.less) + " of these is on lines locked final and shows as Locked savings." : "";
     return U.band([
       U.key({ id: "eac", big: true, label: "EAC, expected final cost", tag: U.tagFor("eac"), value: U.dollarsOf(t.e), title: U.exact(h.expected),
         sub: [el("b", { class: t.vac < 0 ? "badt" : t.vac > 0 ? "goodt" : null, text: overBy(-t.vac) }), t.vac ? " the " : ", ", U.usdOf(t.b * 100, h.budget), " budget (BAC)"] }),
@@ -72,7 +106,7 @@
       n ? U.key({ id: "interest", label: "Interest paid", tag: U.tagFor("interest_paid"), value: U.usdPlain(n.charged), title: U.exact(n.charged),
         sub: n.unconfirmed ? parts(n.unconfirmed) + " of it is on no statement" : "All of it is on the bank's report",
         more: (n.unconfirmed ? parts(n.confirmed) + " on the bank's report, " + parts(n.unconfirmed) + " looks like interest but is on no statement. " : "All of it is on the bank's report. ") + usd(n.forecast) + " forecast at " + C.percent(n.rate, 2) + (n.rate_est ? ", a placeholder rate" : "") }) : U.key({ id: "interest", label: "Interest paid", value: "\u2013", sub: "After the next refresh" }),
-      S ? U.key({ id: "savings", label: "Possible savings", tag: U.tagFor("savings"), value: U.usdPlain(S.possible), title: U.exact(S.possible), asks: S.possible > 0, sub: [usd(S.confirmed) + " confirmed. ", S.possible ? U.button("See the " + C.plural(S.rows.length, "item", "items"), function () { ctx.state.open["c:savings"] = true; ctx.go("risks"); }, "link") : null], more: savingsWords(S) }) : U.key({ id: "savings", label: "Possible savings", value: "\u2013", sub: I ? "No savings file is loaded" : "After the next refresh" }),
+      S ? U.key({ id: "savings", label: "Possible savings", tag: U.tagFor("savings"), value: U.usdPlain(S.possible), title: U.exact(S.possible), asks: S.possible > 0, sub: [usd(S.confirmed) + " confirmed. ", S.possible ? U.button("See the " + C.plural(S.rows.length, "item", "items"), function () { ctx.state.open["c:savings"] = true; ctx.go("risks"); }, "link") : null], more: savingsWords(allS) + lockedWords }) : U.key({ id: "savings", label: "Possible savings", value: "\u2013", sub: I ? "No savings file is loaded" : "After the next refresh" }),
       U.key({ id: "finish", label: "Finish", tag: U.tagFor("finish"), value: C.usDate(s.newest.finish), tone: sl.neg ? "badt" : "", sub: (s.plan_only ? U.days(s.days_left, "working day", "working days") + " left, counted from " + T.md(D.meta.as_of) + ". " : sl.big + ". ") + (weeks >= 2 ? "Schedule is " + weeks + " weeks old" : "Schedule of " + C.usDate(s.newest.date)) }),
       T.profitKey ? T.profitKey(ctx) : null]);
   }
@@ -178,13 +212,34 @@
   var COLS = [["b", "BAC (budget)", "Budget at completion."], ["p", "Paid", "Paid to date."], ["etc", "ETC (left)", "Estimate to complete: EAC less paid."], ["e", "EAC (expected)", "Estimate at completion: what it should cost when finished."], ["vac", "VAC", "Variance at completion: BAC less EAC. A minus is over."]];
   /** The nested table. Sorting works inside each group, and every total stays with its rows. */
   function treeTable(ctx, root) {
-    var st = ctx.state, open = st.open, sort = st.sort.tree, rows = [];
+    var st = ctx.state, open = st.open, sort = st.sort.tree, rows = [], Sd = window.BudgetSide, K = T.locked(ctx), rules = K.rules, locks = K.locks, hide = !!st.hideFinal;
+    function stateOf(n) { return rules && (n.kind === "line" || n.kind === "row") ? L.lockState(n, locks) : null; }
+    function isFinal(n) { var s = stateOf(n); return !!s && s.kind !== "price"; }
+    function setLock(n, key, kind) { var at = n.kind === "line" ? n.line.billed : n.row.paid; ctx.mutateSide(function (x) { return Sd.lock(x, ctx.data.id, key, kind, ctx.today(), at); }); st.lockAsk = null; ctx.render(); }
+    /* Lock, the two kinds to pick from, Unlock, or why a line can't be locked */
+    function lockCell(n, s) {
+      if (!rules) return null;
+      var can = L.lockable(n, rules), stop = function (fn) { return function (e) { e.stopPropagation(); fn(); }; };
+      function b(text, fn, tip, cls) { return el("button", { type: "button", class: "link lockbtn" + (cls ? " " + cls : ""), title: tip || null, onclick: stop(fn) }, text); }
+      if (s && s.kind !== "published" && locks[s.key] && can.ok) return b("Unlock", function () { ctx.mutateSide(function (x) { return Sd.unlock(x, ctx.data.id, s.key); }); ctx.render(); }, "Take the lock off");
+      if (s) return null;
+      if (!can.ok) return can.why ? el("span", { class: "nolock", title: can.why, text: "no lock" }) : null;
+      if (st.lockAsk === can.key) return el("span", { class: "lockask", onclick: function (e) { e.stopPropagation(); } }, b(rules.kinds.final, function () { setLock(n, can.key, "final"); }, null, "pick"), b(rules.kinds.price, function () { setLock(n, can.key, "price"); }, null, "pick"), b("Cancel", function () { st.lockAsk = null; ctx.render(); }));
+      var left = n.kind === "line" ? n.line.left_to_pay : n.e - n.p;
+      return b("Lock", function () { if (left <= 0) setLock(n, can.key, "final"); else { st.lockAsk = can.key; ctx.render(); } }, left <= 0 ? "Nothing is left to pay, so it locks final." : "Lock this line as final, or as price fixed");
+    }
+    function lockMarks(s) {
+      if (!s || s.kind === "published") return null;
+      return [U.mini(s.kind === "final" ? "final, locked " + C.usDate(s.date) : "price fixed, " + C.usDate(s.date), "", s.kind === "final" ? rules.kinds.final : rules.kinds.price), s.late ? U.mini(rules.late, "warn", "More is paid or billed on this line than when it was locked.") : null];
+    }
     /* until he opens or closes one, the groups that hold contract rows and the trade lines inside them stand open */
     function isOpen(n) { var set = open["t:" + n.key]; return set !== undefined ? set : n.kind === "group" ? n.kids.some(function (k) { return k.row && k.row.how === "contract"; }) : n.kind === "row" && !!n.kids && n.kids.some(function (k) { return k.kind === "division"; }); }
     function shareOf(n) { return n.b ? n.p / n.b : null; }
     function order(kids) {
-      if (!sort) return kids;
-      return kids.slice().sort(function (a, b) { var x = sort.col === "share" ? shareOf(a) || 0 : a.show[sort.col], y = sort.col === "share" ? shareOf(b) || 0 : b.show[sort.col]; return sort.mode === "big" ? y - x : x - y; });
+      /* what is locked or finished sits at the bottom of its group, in the order the group has */
+      function last(list) { return !rules ? list : list.filter(function (k) { return !stateOf(k); }).concat(list.filter(function (k) { return !!stateOf(k); })); }
+      if (!sort) return last(kids);
+      return last(kids.slice().sort(function (a, b) { var x = sort.col === "share" ? shareOf(a) || 0 : a.show[sort.col], y = sort.col === "share" ? shareOf(b) || 0 : b.show[sort.col]; return sort.mode === "big" ? y - x : x - y; }));
     }
     function money(n, k) {
       var real = k === "etc" ? n.e - n.p : k === "vac" ? n.b - n.e : n[k], v = n.show[k];
@@ -192,12 +247,13 @@
       return c;
     }
     function line(n, depth) {
-      var kids = n.kids && n.kids.length, r = n.row, l = n.line, share = shareOf(n);
+      var kids = n.kids && n.kids.length, r = n.row, l = n.line, share = shareOf(n), state = stateOf(n);
+      if (hide && isFinal(n) && !kids) return;
       var act = kids ? function () { open["t:" + n.key] = !isOpen(n); ctx.render(); } : r ? function () { openBudgetRow(ctx, r); } : l ? function () { openLine(ctx, l); } : null;
-      var tr = U.row("lv" + depth + " click" + (n.kind === "group" ? " group" : "") + (n.show.vac <= -1 && n.kind !== "group" ? " isover" : ""), act,
+      var tr = U.row("lv" + depth + " click" + (n.kind === "group" ? " group" : "") + (n.show.vac <= -1 && n.kind !== "group" ? " isover" : "") + (state ? " locked" : ""), act,
         el("td", { class: "nm", title: n.explain || (n.part && l ? "Part of a line billed partly before the loan closed. The whole line: contract amount " + U.exact(l.control) + ", paid " + U.exact(l.paid) + "." : null) },
           kids ? U.caret(isOpen(n)) : el("span", { class: "caret" }), n.label, n.contract ? el("span", { class: "tag in", text: ctx.W.in_contract || "In " + ctx.N.builder + "'s contract" }) : null, n.part ? U.mini("part of the line") : null,
-          l && l.finished ? finishedMark(l.finished_by) : null, r ? rowMarks(r) : null,
+          l && l.finished ? finishedMark(l.finished_by) : null, r ? rowMarks(r) : null, lockMarks(state), !kids ? lockCell(n, state) : null,
           r && kids ? el("button", { type: "button", class: "link payments", title: "Payments and notes for this row", onclick: function (e) { e.stopPropagation(); openBudgetRow(ctx, r); } }, "payments") : null, !kids ? U.more() : null),
         COLS.map(function (c) { return money(n, c[0]); }),
         el("td", { class: "metercell" }, share === null ? null : el("div", { class: "sharecell" }, U.meter(share, share > 1), el("span", { text: C.percent(share, 0) }))));
@@ -237,16 +293,19 @@
 
   T.budget = function (ctx) {
     var D = ctx.data, h = D.headline, root = T.costs(ctx), t = root.show, open = ctx.state.open, deposits = D.budget.deposits || [];
-    var keysOf = everyKey(root, []), anyOpen = keysOf.some(function (k) { return open[k]; });
+    var keysOf = everyKey(root, []), anyOpen = keysOf.some(function (k) { return open[k]; }), Kl = T.locked(ctx), finals = 0;
+    if (Kl.rules) (function walk(n) { if ((n.kids || []).length) n.kids.forEach(walk); else if (n.kind === "line" || n.kind === "row") { var s = L.lockState(n, Kl.locks); if (s && s.kind !== "price") finals++; } })(root);
     return [
       U.band([
         U.key({ id: "vac", big: true, label: "VAC, budget less EAC", tag: U.tagFor("vac"), value: U.dollarsOf(t.vac), title: U.exact(h.budget - h.expected), tone: t.vac < 0 ? "badt" : t.vac > 0 ? "goodt" : "", sub: overBy(-t.vac) + (t.vac ? " budget" : "") }),
         U.key({ id: "bac", label: "BAC, budget", tag: U.tagFor("bac"), value: U.dollarsOf(t.b), title: U.exact(h.budget), sub: "Budget at completion" }),
         U.key({ id: "paid", label: "Paid", tag: U.tagFor("paid"), value: U.dollarsOf(t.p), title: U.exact(h.paid), sub: C.percent(h.paid / h.budget, 0) + " of BAC, " + C.percent(h.pct_paid, 0) + " of EAC" }),
         U.key({ id: "etc", label: "ETC, left to spend", tag: U.tagFor("etc"), value: U.dollarsOf(t.etc), title: U.exact(h.left), sub: "EAC less paid" }),
-        U.key({ id: "eac", label: "EAC, expected final cost", tag: U.tagFor("eac"), value: U.dollarsOf(t.e), title: U.exact(h.expected), sub: "Paid plus what is left" })], "five"),
+        U.key({ id: "eac", label: "EAC, expected final cost", tag: U.tagFor("eac"), value: U.dollarsOf(t.e), title: U.exact(h.expected), sub: "Paid plus what is left" }), T.lockedKey(ctx, "locked")], "five"),
       U.box("budget", { title: "The whole budget, with " + (ctx.W.contract_name || ctx.N.builder + "'s contract") + " inside it", tag: U.tagFor("eac"), corner: [el("span", { class: "sm mut", text: "The tagged rows are the " + U.plain(usd(D.contract.totals.revised)) + " contract" }), " ",
-        U.button(anyOpen ? "Close all" : "Open all", function () { keysOf.forEach(function (k) { open[k] = !anyOpen; }); ctx.render(); }, "btn small", null)] }, treeTable(ctx, root)),
+        finals ? [U.button(ctx.state.hideFinal ? "Show final lines (" + finals + ")" : "Hide final lines", function () { ctx.state.hideFinal = !ctx.state.hideFinal; ctx.render(); }, "btn small", "Lines that are final or finished"), " "] : null,
+        U.button(anyOpen ? "Close all" : "Open all", function () { keysOf.forEach(function (k) { open[k] = !anyOpen; }); ctx.render(); }, "btn small", null)] }, treeTable(ctx, root),
+        D.budget.lock ? el("p", { class: "sm mut", id: "lock-note", text: "Lock is beside a line's name. It greys the line and moves no number here. " + D.budget.lock.not_note }) : null),
       U.box("contract", { title: "The contract by itself", cls: "ref", tag: U.tagFor("contract") }, U.fold("contract-table", "Contract amounts, billed and left to bill, by division", function () { return contractTable(ctx); })),
       deposits.length ? U.box("deposits", { title: "Deposits that come back", cls: "ref", tag: U.tagFor("deposits") },
         U.table("tight", [th("Held by"), th("Paid", true), th("Paid on", false, null, "date"), th("Kept so far", true), th("Expected to be kept", true), th("Comes back", true), th("Release date", false, null, "date"), th("Terms")],

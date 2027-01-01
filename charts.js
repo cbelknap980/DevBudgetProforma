@@ -57,7 +57,7 @@
     });
     if (o.ref) {
       var it = h("span", "legend-item"); it.appendChild(h("span", "legend-key ref")); it.appendChild(document.createTextNode(o.ref.label));
-      it.appendChild(h("strong", "legend-value", o.ref.values ? o.fmt(o.ref.values[o.ref.values.length - 1]) : o.fmt(o.ref.value)));
+      if (!o.ref.plain) it.appendChild(h("strong", "legend-value", o.ref.values ? o.fmt(o.ref.values[o.ref.values.length - 1]) : o.fmt(o.ref.value)));
       box.appendChild(it);
     }
     return box;
@@ -72,6 +72,14 @@
    *   ref      {label, value} for a level line or {label, values} for a line that moves; drawn dashed
    *   fmt      cents to the text shown in tooltips and labels
    *   title    what the chart shows, read by screen readers
+   *   left     the least room for the axis numbers, so charts one over another share their months
+   *   marks    [{ at, text }] a marked month: a thin line down the plot with a few words at its top
+   *   points   [{ at, series, text }] a ringed point on a line with a few words beside it
+   *   tops     [cents] the whole dollars a table beside the chart shows for each column, used for the label over it
+   *   a series of a lines chart can carry its own upto, where it stops before the others
+   *   by       { size, months } on a lines chart whose columns hold several months: its values, points and marks are all by month, each
+   *            at its own place in its column, and pointing at it reads one month. labels stay the columns' names
+   *   edges    true where a column holds several months: a short mark on the axis at each column's start and end
    */
   function chart(opts) {
     var node = h("div", "chart");
@@ -83,8 +91,12 @@
   }
 
   function draw(holder, o, W) {
+    /* the label over a column is the table's own whole dollars for it, where the caller hands them over and they are the same money but for the rounding of its rows */
+    function topOf(j, own) { var t = o.tops ? o.tops[j] : null; return typeof t === "number" && Math.abs(t - own) <= 1000 ? t : own; }
     var n = o.labels.length, upto = o.upto === undefined ? n : Math.min(n, o.upto), H = o.height || 220, fmt = o.fmt;
     var stacked = o.kind === "columns";
+    /* a lines chart is by month also where a column holds several months */
+    var size = o.by ? o.by.size : 1, N = o.by ? o.by.months.length : n; if (o.by) upto = N;
     // ---- the range the axis must cover
     var lo = 0, hi = 0, i, k;
     var stacks = [];                                         // per month: [{series, from, to}]
@@ -98,13 +110,18 @@
       stacks.push(segs);
     }
     var refAt = function (j) { return !o.ref ? null : o.ref.values ? o.ref.values[j] : o.ref.value; };
-    if (o.ref) for (i = 0; i < n; i++) { var rv = refAt(i); if (rv !== null && rv !== undefined) { hi = Math.max(hi, rv); lo = Math.min(lo, rv); } }
+    if (o.ref) for (i = 0; i < N; i++) { var rv = refAt(i); if (rv !== null && rv !== undefined) { hi = Math.max(hi, rv); lo = Math.min(lo, rv); } }
     var ticks = C.niceTicks(lo, hi, H < 170 ? 3 : 4), tMin = ticks[0], tMax = ticks[ticks.length - 1];
     var tickText = C.axisLabels(ticks);
-    var left = Math.max.apply(null, tickText.map(function (t) { return t.length; })) * 6.6 + 12, right = 14, top = 16, bottom = 24;
+    var marks = (o.marks || []).filter(function (m) { return m.at >= 0 && m.at < N; }), told = marks.filter(function (m) { return m.text; });
+    var left = Math.max(o.left || 0, Math.max.apply(null, tickText.map(function (t) { return t.length; })) * 6.6 + 12), right = 14, top = 16 + (told.length ? 12 * Math.min(3, told.length) : 0), bottom = 24;
     var pw = W - left - right, ph = H - top - bottom, band = pw / n;
     var y = function (v) { return top + ph * (tMax - v) / (tMax - tMin); };
     var cx = function (j) { return left + band * (j + 0.5); };
+    /* where a month sits inside its column, and which month a place is */
+    function inCol(j) { return Math.min(size, N - j * size); }
+    function mx(m) { var j = Math.floor(m / size); return left + band * (j + (m - j * size + 0.5) / inCol(j)); }
+    function monthAt(px) { var j = Math.max(0, Math.min(n - 1, Math.floor((px - left) / band))); return j * size + Math.max(0, Math.min(inCol(j) - 1, Math.floor((px - left - band * j) / band * inCol(j)))); }
 
     var root = s("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": o.title, tabindex: "0", class: "chart-svg" });
     var wash = s("rect", { x: 0, y: top, width: band, height: ph, fill: WASH, visibility: "hidden" });
@@ -116,7 +133,15 @@
     var every = o.labelEvery || (band < 30 ? 2 : 1);
     o.labels.forEach(function (lab, j) { if (j % every === 0) root.appendChild(s("text", { x: cx(j), y: H - 7, "text-anchor": "middle", class: "tick" + (j >= upto ? " faint" : "") }, lab)); });
 
+    /* where a column holds several months, a short mark on the axis shows where it starts and ends */
+    if (o.edges) for (i = 0; i <= n; i++) root.appendChild(s("line", { x1: left + band * i, x2: left + band * i, y1: top + ph, y2: top + ph + 6, stroke: AXIS, "stroke-width": 1, "shape-rendering": "crispEdges", "data-edge": i }));
+
     var labelsToDraw = [];                                   // {x, y, text, anchor}
+    marks.forEach(function (mk) {
+      var x = mx(mk.at), k = told.indexOf(mk), far = x > W - 170;
+      root.appendChild(s("line", { x1: x, x2: x, y1: mk.text ? 6 + 12 * (k % 3) : top, y2: top + ph, stroke: MUTED, "stroke-width": 1, "stroke-dasharray": "2 3", "data-mark": mk.kind || "mark", "data-m": mk.at }));
+      if (mk.text) root.appendChild(s("text", { x: x + (far ? -5 : 5), y: 14 + 12 * (k % 3), "text-anchor": far ? "end" : "start", class: "marklabel" }, mk.text));
+    });
     if (stacked) {
       var bw = Math.min(24, Math.max(6, band * 0.62));
       var ends = [];
@@ -126,7 +151,7 @@
         segs.forEach(function (g, gi) {
           if (g.to === g.from) return;
           var y0 = y(g.from), y1 = y(g.to), goingUp = g.to > g.from, sr = o.series[g.k];
-          root.appendChild(s("path", { d: barPath(cx(j) - bw / 2, bw, y0, y1, gi === (goingUp ? lastUp : lastDown)), fill: sr.signed && !goingUp ? COLORS.orange : sr.color }));
+          root.appendChild(s("path", { d: barPath(cx(j) - bw / 2, bw, y0, y1, gi === (goingUp ? lastUp : lastDown)), fill: sr.signed && !goingUp ? COLORS.orange : sr.color, "data-m": j, "data-h": Math.abs(y1 - y0).toFixed(2) }));
           if (g.from !== 0 && Math.abs(y1 - y0) > 4) root.appendChild(s("rect", { x: cx(j) - bw / 2, y: y0 - 1, width: bw, height: 2, fill: SURFACE }));   // the gap between stacked parts
         });
         var upTo = segs.reduce(function (a, g) { return Math.max(a, g.to); }, 0), downTo = segs.reduce(function (a, g) { return Math.min(a, g.to); }, 0);
@@ -137,11 +162,11 @@
       ends.forEach(function (e) { if (e.total !== 0 && (biggest === null || Math.abs(e.total) > Math.abs(biggest.total))) biggest = e; });
       if (biggest) pick[biggest.j] = biggest;
       for (i = ends.length - 1; i >= 0; i--) if (ends[i].total !== 0) { pick[ends[i].j] = ends[i]; break; }
-      Object.keys(pick).forEach(function (j) { var e = pick[j]; labelsToDraw.push({ x: cx(e.j), y: e.total >= 0 ? e.yTop - 5 : e.yBottom + 13, text: fmt(e.total), anchor: "middle" }); });
+      Object.keys(pick).forEach(function (j) { var e = pick[j]; labelsToDraw.push({ x: cx(e.j), y: e.total >= 0 ? e.yTop - 5 : e.yBottom + 13, text: fmt(topOf(e.j, e.total)), anchor: "middle" }); });
     } else {
       o.series.forEach(function (sr, si) {
-        var pts = [];
-        for (i = 0; i < upto; i++) pts.push([cx(i), y(sr.values[i] || 0)]);
+        var pts = [], mine = sr.upto === undefined ? upto : Math.min(upto, sr.upto);
+        for (i = 0; i < mine; i++) pts.push([mx(i), y(sr.values[i] || 0)]);
         if (!pts.length) return;
         var line = pts.map(function (p, pi) { return (pi ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1); }).join("");
         if (o.series.length === 1) root.appendChild(s("path", { d: line + "L" + pts[pts.length - 1][0].toFixed(1) + "," + y(0) + "L" + pts[0][0].toFixed(1) + "," + y(0) + "Z", fill: sr.color, opacity: 0.1 }));
@@ -149,13 +174,18 @@
         var end = pts[pts.length - 1];
         if (o.mark === undefined || o.mark === null) root.appendChild(s("circle", { cx: end[0], cy: end[1], r: 4.5, fill: sr.color, stroke: SURFACE, "stroke-width": 2 }));
         // one line is labelled at its end; with several lines the legend gives each one's latest number instead
-        if (o.series.length === 1) labelsToDraw.push({ x: Math.min(end[0] + 10, W - 4), y: end[1] - 10, text: fmt(sr.values[upto - 1] || 0), anchor: "end" });
+        if (o.series.length === 1 && !o.points) labelsToDraw.push({ x: Math.min(end[0] + 10, W - 4), y: end[1] - 10, text: fmt(sr.values[mine - 1] || 0), anchor: "end" });
+      });
+      (o.points || []).forEach(function (p) {
+        var sr = o.series[p.series || 0], px = mx(p.at), py = y(sr.values[p.at] || 0), far = px > W - 190;
+        root.appendChild(s("circle", { cx: px, cy: py, r: 4.5, fill: SURFACE, stroke: sr.color, "stroke-width": 2 }));
+        if (p.text) labelsToDraw.push({ x: px + (far ? -9 : 9), y: p.below ? Math.min(py + 16, H - bottom - 4) : py - 8, text: p.text, anchor: far ? "end" : "start" });
       });
     }
 
     if (o.ref) {
       var rp = [];
-      for (i = 0; i < n; i++) { var r0 = refAt(i); if (r0 !== null && r0 !== undefined) rp.push([o.ref.values ? cx(i) : (i === 0 ? left : i === n - 1 ? W - right : cx(i)), y(r0), r0]); }
+      for (i = 0; i < N; i++) { var r0 = refAt(i); if (r0 !== null && r0 !== undefined) rp.push([o.ref.values ? mx(i) : (i === 0 ? left : i === N - 1 ? W - right : cx(i)), y(r0), r0]); }
       if (rp.length) {
         root.appendChild(s("path", { d: rp.map(function (p, pi) { return (pi ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(""), fill: "none", stroke: MUTED, "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
       }
@@ -176,21 +206,21 @@
       j = Math.max(0, Math.min(upto - 1, j)); at = j;
       if (stacked) { wash.setAttribute("x", left + band * j); wash.setAttribute("visibility", "visible"); }
       else {
-        cross.setAttribute("x1", cx(j)); cross.setAttribute("x2", cx(j)); cross.setAttribute("visibility", "visible");
-        dots.forEach(function (d, di) { d.setAttribute("cx", cx(j)); d.setAttribute("cy", y(o.series[di].values[j] || 0)); d.setAttribute("visibility", "visible"); });
+        cross.setAttribute("x1", mx(j)); cross.setAttribute("x2", mx(j)); cross.setAttribute("visibility", "visible");
+        dots.forEach(function (d, di) { var sr = o.series[di]; d.setAttribute("cx", mx(j)); d.setAttribute("cy", y(sr.values[j] || 0)); d.setAttribute("visibility", sr.upto === undefined || j < sr.upto ? "visible" : "hidden"); });
       }
-      var rows = o.series.map(function (sr) { var v = sr.values[j] || 0; return { name: sr.name, value: fmt(v), color: stacked && sr.signed && v < 0 ? COLORS.orange : sr.color, kind: stacked ? "bar" : "line" }; });
+      var rows = o.series.filter(function (sr) { return stacked || sr.upto === undefined || j < sr.upto; }).map(function (sr) { var v = sr.values[j] || 0; return { name: sr.name, value: fmt(v), color: stacked && sr.signed && v < 0 ? COLORS.orange : sr.color, kind: stacked ? "bar" : "line" }; }).filter(function (r) { return !o.skipZero || r.value !== fmt(0); });
       if (stacked && o.series.length > 1) rows.push({ name: "Together", value: fmt(o.series.reduce(function (a, sr) { return a + (sr.values[j] || 0); }, 0)), kind: "total" });
       var rj = refAt(j);
       if (rj !== null && rj !== undefined) rows.push({ name: o.ref.label, value: fmt(rj), kind: "ref" });
       var box = root.getBoundingClientRect();
-      showTip(o.labels[j] + (o.period ? " " + o.period : "") + (o.partial && j === upto - 1 ? " " + o.partial : ""), rows, box.left + (cx(j) + (stacked ? Math.min(12, band / 2) : 0)) * box.width / W, box.top + (top + ph * 0.35) * box.width / W);
+      showTip((o.by ? o.by.months : o.labels)[j] + (o.period ? " " + o.period : "") + (o.partial && j === upto - 1 ? " " + o.partial : ""), rows, box.left + (mx(j) + (stacked ? Math.min(12, band / 2) : 0)) * box.width / W, box.top + (top + ph * 0.35) * box.width / W);
     }
     function leave() { at = -1; wash.setAttribute("visibility", "hidden"); cross.setAttribute("visibility", "hidden"); dots.forEach(function (d) { d.setAttribute("visibility", "hidden"); }); hideTip(); }
     root.addEventListener("pointermove", function (e) {
       var box = root.getBoundingClientRect(), k = W / box.width, px = (e.clientX - box.left) * k, py = (e.clientY - box.top) * k;
       if (px < left || px > W - right || py < top - 6 || py > top + ph + 6) return leave();
-      var j = Math.floor((px - left) / band);
+      var j = monthAt(px);
       if (j >= upto) return leave();
       if (j !== at) point(j);
     });

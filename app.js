@@ -3,13 +3,15 @@
    every such word on screen comes from the data file. */
 (function () {
   "use strict";
-  var C = window.BudgetCore, L = window.BudgetLogic, S = window.BudgetStore, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs || {};
+  var C = window.BudgetCore, L = window.BudgetLogic, S = window.BudgetStore, D = window.BudgetSide, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs || {};
   var SITE = window.BUDGET_SITE || {}, NAME = SITE.app_name || "Budget";
   var STORE_KEY = (SITE.storage_prefix || "budget-app") + "-store";
   var OLD_STORE = SITE.legacy_prefix ? SITE.legacy_prefix + "-store" : "";
+  /* tests, flipped marks and locks, and the undo history, each under a key of its own that an earlier version's page never reads */
+  var SIDE_KEY = (SITE.storage_prefix || "budget-app") + "-side", STEPS_KEY = (SITE.storage_prefix || "budget-app") + "-steps";
   var app = document.getElementById("app"), startup = document.getElementById("startup");
   var el = U.el;
-  var index = null, loadProject = null, DATA = null, tabs = [], store = S.empty(), storeNote = "", saveProblem = "", loading = "", loadSeq = 0;
+  var index = null, loadProject = null, DATA = null, tabs = [], store = S.empty(), side = D.empty(), steps = D.emptyHistory(), storeNote = "", saveProblem = "", loading = "", loadSeq = 0;
   var state = freshState();
 
   function freshState() { return { tab: "", drill: null, under: [], howQuery: "", undo: null, ask: null, said: "", open: {}, sort: {}, what: {}, deal: {}, typed: {}, raw: {}, bad: {}, view: "plan", naming: null, noteDraft: "" }; }
@@ -44,13 +46,44 @@
     var next = fn(saveProblem ? store : readStorage());
     if (!next) return false;
     store = next;
-    try { window.localStorage.setItem(STORE_KEY, JSON.stringify(next)); saveProblem = ""; return true; }
-    catch (e) {
-      saveProblem = "This browser would not save your last change: its storage is full or blocked. What is on screen is unchanged, but it will be lost when this window closes. Save a copy on How it works keeps it.";
-      return false;
+    for (;;) {
+      try { window.localStorage.setItem(STORE_KEY, JSON.stringify(next)); saveProblem = ""; return true; }
+      catch (e) { if (!trimSteps()) { saveProblem = FULL; return false; } }
+    }
+  }
+  var FULL = "This browser would not save your last change: its storage is full or blocked. What is on screen is unchanged, but it will be lost when this window closes. Save a copy on How it works keeps it.";
+  function readSide() { try { return D.read(window.localStorage.getItem(SIDE_KEY)).side; } catch (e) { return side; } }
+  function readSteps() { try { return D.readHistory(window.localStorage.getItem(STEPS_KEY)); } catch (e) { return steps; } }
+  /** Change the tests, marks and locks. Like mutate: made to what the browser holds now. When storage is full the oldest undo steps go first. */
+  function mutateSide(fn) {
+    var next = fn(saveProblem ? side : readSide());
+    if (!next) return false;
+    side = next;
+    for (;;) {
+      try { window.localStorage.setItem(SIDE_KEY, JSON.stringify(next)); return true; }
+      catch (e) { if (!trimSteps()) { saveProblem = FULL; return false; } }
+    }
+  }
+  /** Drop the oldest undo step and save the rest. False when there is none left to drop or storage is blocked. */
+  function trimSteps() {
+    var less = D.dropOldest(steps);
+    if (!less) return false;
+    steps = less;
+    try { window.localStorage.setItem(STEPS_KEY, JSON.stringify(steps)); } catch (e) { /* the next round drops one more */ }
+    return true;
+  }
+  /** Change the undo history. It is the first thing to give way when storage is full, and nothing else is lost with it. */
+  function mutateSteps(fn) {
+    var next = fn(readSteps());
+    if (!next) return false;
+    steps = next;
+    for (;;) {
+      try { window.localStorage.setItem(STEPS_KEY, JSON.stringify(steps)); return true; }
+      catch (e) { var less = D.dropOldest(steps); if (!less) return false; steps = less; }
     }
   }
   window.addEventListener("storage", function (e) {
+    if ((e.key === SIDE_KEY || e.key === STEPS_KEY) && DATA) { side = readSide(); steps = readSteps(); var f = document.activeElement; if (!(f && (f.tagName === "INPUT" || f.tagName === "TEXTAREA"))) render(); return; }
     if (e.key !== STORE_KEY || !DATA) return;
     store = readStorage();
     var a = document.activeElement;
@@ -217,8 +250,9 @@
         state.tab = "proforma"; state.naming = null; pick(made.id, false, function () { V.rename(ctx, "project", "New project", "project-name"); });
       } }, "+"),
       entry.own ? el("button", { type: "button", class: "icon", id: "project-delete", title: "Delete project", "aria-label": "Delete project", onclick: function () {
-        var r = null, name = nameOf(entry); mutate(function (s) { r = S.removeProject(s, entry.id); return r.store; });
-        pick("", false, function () { offerUndo(name + " deleted.", function () { mutate(function (s) { return S.putBackProject(s, r.removed); }); pick(r.removed.project.id, false); }); render(); });
+        var r = null, name = nameOf(entry), gone = null, went = null; mutate(function (s) { r = S.removeProject(s, entry.id); return r.store; });
+        mutateSide(function (x) { var t = D.takeProject(x, entry.id); gone = t.gone; return t.side; }); mutateSteps(function (h) { var t = D.takeProjectSteps(h, entry.id); went = t.gone; return t.history; });
+        pick("", false, function () { offerUndo(name + " deleted.", function () { mutate(function (s) { return S.putBackProject(s, r.removed); }); mutateSide(function (x) { return D.giveProject(x, entry.id, gone); }); mutateSteps(function (h) { return D.giveProjectSteps(h, entry.id, went); }); pick(r.removed.project.id, false); }); render(); });
       } }, "\u00d7") : null);
   }
   function pickerBox() {
@@ -277,9 +311,10 @@
 
   var ctx = {
     data: null, N: {}, W: {}, state: state, tabs: [], engine: null, checks: [],
-    store: function () { return store; }, mutate: mutate, render: render, go: go, tabLabel: tabLabel, tabOf: tabOf,
+    store: function () { return store; }, mutate: mutate, side: function () { return side; }, mutateSide: mutateSide, steps: function () { return steps; }, mutateSteps: mutateSteps, render: render, go: go, tabLabel: tabLabel, tabOf: tabOf,
     done: doneMarks, openDrill: openDrill, closeDrill: closeDrill, offerUndo: offerUndo, ask: ask, today: todayIso, staleDays: staleDays,
-    say: function (text) { state.said = text; }, index: function () { return index; }
+    say: function (text) { state.said = text; }, index: function () { return index; },
+    projectName: function (id) { var entry = entryOf(id); return entry ? nameOf(entry) : id; }
   };
   U.ctx = ctx;
 
@@ -306,9 +341,9 @@
 
   window.BudgetApp = {
     begin: function (theIndex, loader) {
-      if (!C || !L || !S || !U || !X) return fail("One of the app's files did not load.");
+      if (!C || !L || !S || !D || !U || !X) return fail("One of the app's files did not load.");
       index = theIndex; loadProject = loader;
-      store = readStorage();
+      store = readStorage(); side = readSide(); steps = readSteps();
       pick(store.pick, false);
     }
   };
