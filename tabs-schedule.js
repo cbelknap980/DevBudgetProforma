@@ -245,7 +245,7 @@
     var name = s.many ? [T.plan.dot(s.tone), s.option + ". "] : null;
     return el("div", { class: "key saledate", id: "key-sale" }, el("div", { class: "k" }, el("label", { for: "sale-date", text: "Sale date" }), el("span", { class: "tag inp", text: "Input" })), el("div", { class: "v" }, box),
       el("div", { class: "ks" }, name, early, !s.months ? "The money plan's date" + (after < 0 ? "" : ", " + U.days(after, "day", "days") + " after the finish")
-        : [U.days(s.months, "month", "months") + " past the money plan" + (after < 0 ? "" : ", " + U.days(after, "day", "days") + " after the finish") + ". ", s.later.why ? "No result: " + s.later.why + "." : ["Costs ", el("b", { id: "sale-cost", text: U.usdPlain(s.later.cost) }), ", your profit ", el("b", { id: "sale-profit", class: s.later.now < 0 ? "badt" : null, text: U.usdPlain(s.later.now) })]]));
+        : [U.days(Math.abs(s.months), "month", "months") + (s.months > 0 ? " past" : " before") + " the money plan" + (after < 0 ? "" : ", " + U.days(after, "day", "days") + " after the finish") + ". ", s.later.why ? "No result: " + s.later.why + "." : [s.later.cost < 0 ? "Saves " : "Costs ", el("b", { id: "sale-cost", text: U.usdPlain(Math.abs(s.later.cost)) }), ", your profit ", el("b", { id: "sale-profit", class: s.later.now < 0 ? "badt" : null, text: U.usdPlain(s.later.now) })]]));
   }
 
   T.schedule = function (ctx) {

@@ -1,1 +1,1 @@
-window.BUDGET_APP_VERSION = "1.4.0";
+window.BUDGET_APP_VERSION = "1.5.0";

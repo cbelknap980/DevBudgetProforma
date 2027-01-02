@@ -80,12 +80,17 @@
   /** The sale date of the option on screen: the money plan's own, or a number of whole months later. set writes it to the option, so Schedule,
    *  Overview and Pro-forma always run on the same one. later is what the wait costs against the money plan's date, and his profit then. rate is the option's own loan rate where it has one.
    *  after is the days from the newest schedule's finish to the sale, minus when the sale comes first, and fits the months the schedule asks for. */
+  /** The fewest months the sale date can move by: back to the month after the money plan's construction end or the month of the numbers, whichever is later, and no further than the rule's own limit. */
+  function soonest(pf) { return Math.min(0, Math.max(((pf.rules.boxes || {}).months || { min: 0 }).min, Math.max(pf.model.months.construction_end + 1, pf.settings.now_month) - pf.model.sale.month)); }
   T.sale = function (ctx) {
     var D = ctx.data, pf = D.proforma, plan = D.schedule && D.schedule.money_plan;
     if (!pf) return null;
     if (!plan || !plan.sale) plan = { sale: pf.model.dates[pf.model.sale.month] };
-    var O = optionOf(ctx), x = O.now.inputs, n = x.months || 0, max = ((pf.rules.boxes || {}).months || { max: 12 }).max, list = [];
-    for (var i = 0; i <= max; i++) list.push([String(i), C.usDate(C.addMonths(plan.sale, i))]);
+    var O = optionOf(ctx), x = O.now.inputs, n = x.months || 0, box = (pf.rules.boxes || {}).months || { min: 0, max: 12 }, list = [];
+    for (var i = soonest(pf); i <= box.max; i++) list.push([String(i), C.usDate(C.addMonths(plan.sale, i))]);
+    // a date kept from before that the list no longer offers stays in the box as the date in use
+    var kept = [String(n), C.usDate(C.addMonths(plan.sale, n)) + (pf.model.sale.month + n <= pf.model.months.construction_end ? ", too early" : "")];
+    if (n < Number(list[0][0])) list.unshift(kept); else if (n > box.max) list.push(kept);
     var out = { months: n, plan: plan.sale, date: C.addMonths(plan.sale, n), listing: plan.listing ? C.addMonths(plan.listing, n) : null, list: list, after: D.schedule && D.schedule.newest ? Math.round((Date.parse(C.addMonths(plan.sale, n)) - Date.parse(D.schedule.newest.finish)) / 864e5) : null, fits: fits(ctx), option: O.now.name, tone: V.toneOf(O, O.at), rate: typeof x.rate === "number" && x.rate !== startsAt(pf).rate ? x.rate : null, many: O.list.length > 1, later: null,
       set: function (v) { var q = clone(optionOf(ctx).now.inputs); v = Number(v); if (v) q.months = v; else delete q.months; clearRaw(ctx, "f-months"); O.write(q, { what: "Sale date", box: null }); } };
     if (n) {
@@ -150,7 +155,7 @@
       var key = g.key.replace(/^g:/, "");
       (g.kids || []).forEach(function (r) {
         var split = (r.kids || []).filter(function (k) { return k.kind === "division"; });
-        (split.length > 1 ? split : [r]).forEach(function (n) { out.push({ id: n.key.replace(/[^A-Za-z0-9]+/g, "-"), g: g.group || key, name: n.label, v: n.e, paid: n.p, at: monthsAt(ctx, g.group || key, r), node: n }); });
+        (split.length > 1 ? split : [r]).forEach(function (n) { out.push({ id: n.key.replace(/[^A-Za-z0-9]+/g, "-"), g: g.group || key, name: n.label, v: n.e, paid: n.p, at: monthsAt(ctx, g.group || key, r), node: n, row: split.length > 1 ? null : r.row }); });
       });
     });
     ctx.state.pfLines = out;
@@ -201,9 +206,12 @@
       m("even", "Break-even price", U.wholeCents(x.break_even), x.break_even, { title: sf ? "$" + (x.break_even / 100 / sf).toFixed(2) + " per SF." : null })
     ].filter(Boolean);
   }
+  /** Holding after completion for a sale date that is not the money plan's, in cents: a month's amount for each month later, or what the plan
+   *  holds for the months after an earlier sale, below zero. */
+  function heldAfter(W, model) { return W.t.months < 0 && W.r.raw ? -Math.round(W.r.raw.hold_saved * 100) : Math.round(W.t.months * model.holding_month * 100); }
   /** The four cost groups in whole dollars that add up to the total cost. */
   function groupRows(ctx, W) {
-    var pf = ctx.data.proforma, eac = W.eac, sums = { predev: 0, hard: 0, soft: W.t.months * pf.model.holding_month * 100 + (W.r.raw ? Math.round(W.r.raw.hold_before * 100) : 0) };
+    var pf = ctx.data.proforma, eac = W.eac, sums = { predev: 0, hard: 0, soft: heldAfter(W, pf.model) + (W.r.raw ? Math.round(W.r.raw.hold_before * 100) : 0) };
     costLines(ctx).forEach(function (l) { if (sums[l.g] !== undefined) sums[l.g] += eac[l.id] === undefined ? l.v : eac[l.id] * 100; });
     var cents = [sums.predev, sums.hard, sums.soft, W.r.interest + Math.round(pf.model.loan.fee * 100)], part = L.parts(cents, L.whole(W.r.project_cost));
     return [["predev", "Pre-development"], ["hard", "Hard costs"], ["soft", "Soft costs"], ["financing", "Financing"]].map(function (g, i) { return { key: "g_" + g[0], label: g[1], kind: "money", v: part[i], real: cents[i] / 100 }; });
@@ -300,7 +308,7 @@
    *  whole dollars and Soft costs' add to what Soft costs is in the four groups everything else uses. */
   function figures(ctx, W) {
     var pf = ctx.data.proforma, model = pf.model, t = W.t, r = W.r, ok = !r.missing, eac = W.eac, fee = Math.round(model.loan.fee * 100), held = heldRows(ctx), some = Object.keys(held).length > 0;
-    var after = Math.round(t.months * model.holding_month * 100), before = ok && r.raw ? Math.round(r.raw.hold_before * 100) : 0, groups = { predev: [], hard: [], soft: [], holding: [] }, typed = {}, line = {};
+    var after = heldAfter(W, model), before = ok && r.raw ? Math.round(r.raw.hold_before * 100) : 0, groups = { predev: [], hard: [], soft: [], holding: [] }, typed = {}, line = {};
     costLines(ctx).forEach(function (l) { var g = held[l.id] ? "holding" : l.g; if (!groups[g]) return; typed[l.id] = eac[l.id] === undefined ? l.v : Math.round(eac[l.id] * 100); groups[g].push(l); });
     function sum(g) { return groups[g].reduce(function (a, l) { return a + typed[l.id]; }, 0); }
     var hold = sum("holding") + after + before, cents = [sum("predev"), sum("hard"), sum("soft") + hold, ok ? r.interest + fee : fee], total = ok ? r.project_cost : cents.reduce(function (a, b) { return a + b; }, 0), four = L.parts(cents, L.whole(total));
@@ -312,11 +320,13 @@
     var fin = ok ? L.parts([fee, r.interest], whole.financing) : [L.whole(fee), 0];
     return { ok: ok, some: some, groups: groups, typed: typed, line: line, whole: whole, cents: { predev: cents[0], hard: cents[1], soft: some ? sum("soft") : cents[2], holding: hold, financing: cents[3] }, total: total, after: { cents: after, whole: rest[0] }, before: { cents: before, whole: rest[1] }, fee: { cents: fee, whole: fin[0] }, interest: { cents: ok ? r.interest : 0, whole: ok ? fin[1] : null } };
   }
+  /** The boxes beside the cost lines that carry a test too, and what each one is in an option. */
+  var FIELDS = { "f-land": "land", "f-rate": "rate", "f-months": "months" };
   /** The test of an option, kept to what it can still apply to. */
   function testOf(ctx, O) {
     var out = {}, pub = published(ctx), ids = {};
     costLines(ctx).forEach(function (l) { ids[l.id] = true; });
-    Object.keys(O.test).forEach(function (k) { if (typeof O.test[k] === "number" && (k === "price" || k === "staging" || ids[k] || (k === "hold_before" && pub.hold_before !== undefined) || (k.slice(0, 4) === "pct_" && pub[k] !== undefined))) out[k] = O.test[k]; });
+    Object.keys(O.test).forEach(function (k) { if (typeof O.test[k] === "number" && (k === "price" || k === "staging" || FIELDS[k] || ids[k] || (k === "hold_before" && pub.hold_before !== undefined) || (k.slice(0, 4) === "pct_" && pub[k] !== undefined))) out[k] = O.test[k]; });
     return out;
   }
   /** An option with each test value in place of its line's number. A test value is kept the way its box shows it, in total or per square foot. */
@@ -327,6 +337,7 @@
       if (k === "price") q.price = Math.round(dollars("f-price", test[k]) * 100);
       else if (k === "staging") q.staging = dollars("l-staging", test[k]);
       else if (k === "hold_before") q.hold_before = test[k];
+      else if (FIELDS[k]) q[FIELDS[k]] = k === "f-land" ? dollars(k, test[k]) : test[k];
       else if (k.slice(0, 4) === "pct_") q[k] = test[k];
       else { q.eac = Object.assign({}, q.eac); q.eac[k] = dollars("l-" + k, test[k]); }
     });
@@ -341,7 +352,7 @@
   }
   function testRun(ctx, O) {
     var st = ctx.state, test = testOf(ctx, O), any = Object.keys(test).length > 0, on = st.testOn === undefined ? any : st.testOn;
-    return { on: on, any: any, test: test, W: on ? work(ctx, withTest(ctx, O.now.inputs, test), "base") : null };
+    return { on: on, any: any, n: Object.keys(test).length, test: test, W: on ? work(ctx, withTest(ctx, O.now.inputs, test), "base") : null };
   }
   function inputs(ctx, O, W, live, X) {
     var D = ctx.data, pf = D.proforma, cfg = pf.rules, B = cfg.boxes || { months: { min: 0, max: 12 }, rate: { min: 0, max: 0.25, least: 0.01 } }, model = pf.model, x = O.now.inputs, pub = published(ctx), t = W.t, r = W.r, ok = !r.missing, sf = sizeOf(ctx), house = D.insight && D.insight.house, comps = pf.comps, per = x.per || {}, st = ctx.state;
@@ -368,6 +379,26 @@
       return { id: f.id + "-t", kind: f.kind, v: has ? test[key] : f.v, label: f.label + ", test", unit: f.perText || V.PER[f.per] || "", steps: f.steps, lim: f.lim, wrong: f.wrong, on: has, held: has ? held : null, amount: has && FT ? now : null, diff: has && FT ? now - was : null,
         set: function (v) { var same = v === "" || Math.abs(v - f.v) < 1e-9; if (!same) st.testOn = true; O.setTest(key, same ? "" : v, { what: f.label + ", test", box: f.id + "-t" }); } };
     }
+    var overs = (D.overruns || {}).rows || [], derived = overs.filter(function (o) { return o.derived; })[0] || null;
+    function plus(c) { return U.usdPlain(c, { plus: true }); }
+    /** Two whole-dollar parts that end on the total the table shows: the second keeps its own dollars and the first takes the odd one. */
+    function upTo(total, second) { var b = L.whole(Math.round(second)); return [total - b, b]; }
+    function dollarsOf(n) { return U.usdPlain(n * 100); }
+    function signed(a, d) { return d ? dollarsOf(a) + (d > 0 ? " + " : " - ") + dollarsOf(Math.abs(d)) : dollarsOf(a); }
+    /** What stands behind a budget line: its budget rows, the contract lines in it, and each priced overrun that lands on it. */
+    function lineAsm(l) {
+      var n = l.node, mine = eac[l.id], kids = (n.kids || []).filter(function (k) { return k.line; }), codes = kids.map(function (k) { return k.code; }), total = F.line[l.id], u = U.usdPlain;
+      /* an overrun on the contract lands on its contract line, one on a bank line on the budget row it names. The insurance that added
+         contract cost brings is spread over the lines that carry it, so each shows its own part: what the others leave of its priced amount */
+      var over = overs.filter(function (o) { return !o.derived && (o.lands_on === "contract" ? codes.indexOf(o.code) >= 0 : !!l.row && !!o.row && o.row === l.row.key); });
+      var priced = kids.length ? kids.reduce(function (a, k) { return a + (k.line.priced || 0); }, 0) : l.row ? l.row.priced || 0 : 0, rest = priced - over.reduce(function (a, o) { return a + o.base; }, 0);
+      var says = over.map(function (o) { return (o.est ? "Estimate. " : "") + o.item + ", " + plus(o.base) + ": " + [o.source, o.status].filter(Boolean).join(" "); });
+      if (derived && Math.abs(rest) >= 50) says.push(derived.item + ", " + plus(rest) + " of it here: " + derived.source);
+      var from = [mine !== undefined ? "Your number. Was " + u(l.v) + "." : "", codes.length ? "Construction contract, " + C.plural(codes.length, "line", "lines") : "", l.row && l.row.note ? (l.row.est && !/^(an )?estimate/i.test(l.row.note) ? "Estimate. " : "") + l.row.note : ""].concat(says).filter(Boolean);
+      var a = upTo(total, mine !== undefined ? F.typed[l.id] - n.e : n.e - n.b), paid = Math.abs(F.typed[l.id] - n.p) < 50 ? total : Math.min(total, L.whole(Math.round(n.p))), moved = TW && Math.abs(FT.typed[l.id] - F.typed[l.id]) >= 0.5;
+      return V.asm(O, l.id, from.length ? from : ["No source on file"],
+        [mine !== undefined ? "Published EAC " + signed(a[0], a[1]) + " = " + dollarsOf(total) : "Budget " + signed(a[0], a[1]) + " = EAC " + dollarsOf(total), "Paid " + dollarsOf(paid) + " + left " + dollarsOf(total - paid) + " = " + dollarsOf(total), moved ? "Test: " + dollarsOf(FT.line[l.id]) + ", " + plus(FT.typed[l.id] - F.typed[l.id]) : ""]);
+    }
     /** Money typed in total or per square foot. get and set are in dollars. */
     function amount(id, v, set, low, high, key, kind) {
       var sfOn = per[id] === "sf" && sf, table = steps ? (steps[kind || "line"] || {})[sfOn ? "sf" : "total"] : null;
@@ -384,17 +415,18 @@
           chip: !finals || !fin.n ? null : fin.final ? { text: "final", cls: "fin", title: "Finished in the published numbers, or locked on Budget." } : { text: fin.n + " of " + fin.of + " lines final", cls: "fin", title: U.usdPlain(fin.amount) + " of it is final." }, grey: !!finals && fin.final,
           back: back(eac[l.id] !== undefined, U.usdPlain(l.v), function () { forget(ctx, id + "-t"); put(function (q) { if (!q.eac) return; q.eac = Object.assign({}, q.eac); delete q.eac[l.id]; if (!Object.keys(q.eac).length) delete q.eac; }, { what: l.name + ", back to published", box: null }); }),
           whole: F.line[l.id], total: F.typed[l.id] / 100, testWhole: tv(FT ? FT.line[l.id] : 0), testReal: FT ? FT.typed[l.id] / 100 : undefined, start: mon(span[0]), end: mon(span[1]), curve: key === "hard" ? "s" : "line", at: span, bar: true });
-        f.detail = { test: testBox(l.id, f, F.typed[l.id] / 100, FT ? FT.typed[l.id] / 100 : 0, TW && TW.raised[l.id] !== undefined ? "This test had " + U.usdPlain(Math.round(TW.raised[l.id] * 100)) + ". " + U.usdPlain(l.paid) + " is already paid, so the test runs at that." : null) };
+        f.detail = { asm: lineAsm(l), test: testBox(l.id, f, F.typed[l.id] / 100, FT ? FT.typed[l.id] / 100 : 0, TW && TW.raised[l.id] !== undefined ? "This test had " + U.usdPlain(Math.round(TW.raised[l.id] * 100)) + ". " + U.usdPlain(l.paid) + " is already paid, so the test runs at that." : null) };
         return f;
       }) };
       if (key === (F.some ? "holding" : "soft") && part !== "final") {
-        if (F.after.cents) { out.lines.push({ id: "l-held", name: "Holding, added months", total: F.after.cents / 100, whole: F.after.whole, testWhole: tv(FT ? FT.after.whole : 0), testReal: FT ? FT.after.cents / 100 : undefined, start: mon(model.sale.month + 1), end: mon(months[1]), at: [model.sale.month + 1, months[1]], bar: true }); extra.push("after"); }
+        var held0 = Math.min(model.sale.month, months[1]) + 1, held1 = Math.max(model.sale.month, months[1]);
+        if (F.after.cents || (FT && FT.after.cents)) { if (!F.after.cents) { held0 = Math.min(model.sale.month, model.sale.month + TW.t.months) + 1; held1 = Math.max(model.sale.month, model.sale.month + TW.t.months); } out.lines.push({ id: "l-held", name: (F.after.cents ? t : TW.t).months < 0 ? "Holding, months saved" : "Holding, added months", total: F.after.cents / 100, whole: F.after.whole, testWhole: tv(FT ? FT.after.whole : 0), testReal: FT ? FT.after.cents / 100 : undefined, start: mon(held0), end: mon(held1), at: [held0, held1], bar: true, label: "Holding, by the sale date", detail: { asm: V.asm(O, "held", [rowNote("holding") || "No source on file"], [heldMath(t.months, F.after.whole), TW && TW.t.months !== t.months ? "Test: " + heldMath(TW.t.months, FT.after.whole) : ""]) } }); extra.push("after"); }
         if (F.some && cfg.holding.before) {
-          var now = pf.settings.now_month, end = Math.min(model.months.construction_end, model.sale.month + t.months), n = Math.max(0, end - now);
+          var now = pf.settings.now_month, end = Math.min(model.months.construction_end, model.sale.month + t.months), n = Math.max(0, end - now), nt = TW ? Math.max(0, Math.min(model.months.construction_end, model.sale.month + TW.t.months) - now) : n;
           var hb = { id: "l-hold-before", name: cfg.holding.before.label, label: cfg.holding.before.label, kind: "money", v: t.hold_before, per: "month", pers: ["month"], perText: "$/month, " + C.plural(n, "month", "months"), steps: steps ? steps.line.month : null, lim: [0, 1e6], share: true,
             wrong: function (v) { return v === "" ? null : v < 0 ? "Zero or more." : v > 1e6 ? "Too large." : null; }, set: function (v) { setKey("hold_before", v === "" ? 0 : v); }, back: back(t.hold_before !== pub.hold_before, U.usdPlain(pub.hold_before * 100), function () { setKey("hold_before", pub.hold_before, { what: cfg.holding.before.label + ", back to published", box: null }); }),
             total: F.before.cents / 100, whole: F.before.whole, testWhole: tv(FT ? FT.before.whole : 0), testReal: FT ? FT.before.cents / 100 : undefined, start: n ? mon(now + 1) : "", end: n ? mon(end) : "", at: n ? [now + 1, end] : [now, now], bar: n > 0, curveText: "By the month" };
-          hb.detail = { test: testBox("hold_before", hb, F.before.cents / 100, FT ? FT.before.cents / 100 : 0, null) };
+          hb.detail = { asm: V.asm(O, "hold_before", [t.hold_before !== pub.hold_before ? "Your number. Was " + U.usdPlain(pub.hold_before * 100) + "." : "No source on file"], [U.usdPlain(t.hold_before * 100) + " x " + C.plural(n, "month", "months") + " = " + U.usdPlain(F.before.whole * 100), TW && (test.hold_before !== undefined || nt !== n) ? "Test: " + U.usdPlain(TW.t.hold_before * 100) + " x " + C.plural(nt, "month", "months") + " = " + U.usdPlain(FT.before.whole * 100) : ""]), test: testBox("hold_before", hb, F.before.cents / 100, FT ? FT.before.cents / 100 : 0, null) };
           out.lines.push(hb); extra.push("before"); out.foot = cfg.holding.note;
         }
       }
@@ -402,34 +434,46 @@
       out.whole = add(F, "line") + tot(F, "whole"); out.total = (add(F, "typed") + tot(F, "cents")) / 100; out.share = out.total * 100 / F.total; out.test = tv(FT ? add(FT, "line") + tot(FT, "whole") : 0); out.testReal = FT ? (add(FT, "typed") + tot(FT, "cents")) / 100 : undefined;
       return out;
     }
+    /** The note of a budget row, as the numbers carry it. */
+    function rowNote(key) { var out = ""; ((D.budget || {}).groups || []).forEach(function (g) { g.rows.forEach(function (x) { if (x.key === key) out = x.note || ""; }); }); return out; }
+    function heldMath(n, whole) { return n > 0 ? money(model.holding_month) + " x " + C.plural(n, "month", "months") + " = " + money(whole) : n < 0 ? "The plan's holding for the " + U.days(-n, "month", "months") + " after the sale, not paid = " + money(whole) : "The money plan's date = " + money(0); }
     function finalOf(l) { return finals && l.node ? L.finalOf(l.node, locks) : { n: 0, of: 0, amount: 0, final: false }; }
     function share(key, label, note, est) {
       var f = { id: "l-" + key, name: label, label: label, kind: "percent", v: t[key], per: "pct", pers: ["pct"], perText: "% of sale price", note: note ? (est ? "Estimate. " : "Agreed. ") + note : null, whole: Math.round(price * t[key]), total: price * t[key], share: false, steps: steps ? steps.line.pct : null, lim: [0, 0.1],
         wrong: range(0, 0.1, pct, 0.001), set: function (v) { setKey(key, v); }, back: back(Math.abs(t[key] - pub[key]) > 1e-9, pct(pub[key]), function () { setKey(key, pub[key], { what: label + ", back to published", box: null }); }),
         start: mon(r.sale_month || model.sale.month), end: mon(r.sale_month || model.sale.month), curveText: "At closing", at: [r.sale_month || model.sale.month, r.sale_month || model.sale.month], bar: true };
       f.testAmount = TW ? TW.t.price / 100 * TW.t[key] : 0;
-      f.detail = { test: testBox(key, f, f.total, f.testAmount) };
+      f.math = function (w, whole) { return pct(w.t[key]) + " x " + money(w.t.price / 100) + " = " + money(whole); };
+      f.detail = { asm: V.asm(O, key, [Math.abs(t[key] - pub[key]) > 1e-9 ? "Your number. Was " + pct(pub[key]) + "." : "", note || (Math.abs(t[key] - pub[key]) > 1e-9 ? "" : "No source on file")], []), test: testBox(key, f, f.total, f.testAmount) };
       return f;
     }
     var sale = (pf.sale_costs || []).map(function (c) { return share("pct_" + c.key, c.label, c.note, c.est); }), listing = model.months.listing + t.months;
     if (pf.staging.pick === "llc") {
       var stg = Object.assign(amount("l-staging", t.staging, function (v) { setKey("staging", v); }, 0, 1e6, "staging"), { name: "Staging", label: "Staging", note: pf.staging.placeholder ? "Estimate. " + pf.staging.note : pf.staging.note, whole: Math.round(t.staging), total: t.staging, share: false, start: mon(listing), end: mon(listing), curveText: "At listing", at: [listing, listing], bar: true,
         back: back(Math.abs(t.staging - pub.staging) > 1e-9, U.usdPlain(Math.round(pub.staging * 100)), function () { setKey("staging", pub.staging, { what: "Staging, back to published", box: null }); }) });
-      stg.testAmount = TW ? TW.t.staging : 0; stg.detail = { test: testBox("staging", stg, t.staging, stg.testAmount) };
+      stg.math = function (w, whole) { return money(whole) + " lump sum"; }; stg.testAmount = TW ? TW.t.staging : 0; stg.detail = { asm: V.asm(O, "staging", [Math.abs(t.staging - pub.staging) > 1e-9 ? "Your number. Was " + U.usdPlain(Math.round(pub.staging * 100)) + "." : "", pf.staging.note], []), test: testBox("staging", stg, t.staging, stg.testAmount) };
       sale.push(stg);
     }
     /* sale costs take the odd dollar of rounding, here and in Returns, so gross sales less both costs is the profit shown */
     function saleWholes(w, list, amounts, okay) { var all = amounts.reduce(function (a, b) { return a + b; }, 0), sum = okay ? (U.wholeCents(w.r.sale_price) - U.wholeCents(w.r.project_cost) - wholeParts(w.r).profit.at_cost) / 100 : Math.round(all); return { total: all, whole: sum, parts: L.parts(amounts.map(function (v) { return Math.round(v * 100); }), sum) }; }
     var S = saleWholes(W, sale, sale.map(function (l) { return l.total; }), ok), ST = TW ? saleWholes(TW, sale, sale.map(function (l) { return l.testAmount; }), true) : null;
-    sale.forEach(function (l, i) { l.whole = S.parts[i]; l.testWhole = tv(ST ? ST.parts[i] : 0); l.testReal = ST ? l.testAmount : undefined; });
+    sale.forEach(function (l, i) { l.whole = S.parts[i]; l.testWhole = tv(ST ? ST.parts[i] : 0); l.testReal = ST ? l.testAmount : undefined; l.detail.asm.math = [l.math(W, l.whole), ST && Math.abs(l.testAmount - l.total) > 0.005 ? "Test: " + l.math(TW, ST.parts[i]) : ""].filter(Boolean); });
     var priceField = Object.assign(amount("f-price", price, function (v) { setKey("price", v === "" ? "" : Math.round(v * 100)); }, cfg.price_box.min, cfg.price_box.max, "price", "price"), { label: "Sale price",
       back: back(t.price !== pub.price, U.usdPlain(pub.price), function () { forget(ctx, "f-price-t"); setKey("price", pub.price, { what: "Sale price, back to published", box: null }); }),
       says: [sf ? per["f-price"] === "sf" ? money(price) : "$" + (price / sf).toFixed(2) + "/SF" : null, comps ? (sf ? ". " : "") + "Comps $" + C.compact(comps.low, 2) + " to $" + C.compact(comps.high, 2) : null] });
+    /** A test date before the schedule's finish says so, as the baseline's own does. */
+    function earlyBy(months) { var end = D.schedule && D.schedule.newest ? D.schedule.newest.finish : null, n = end ? Math.round((Date.parse(C.addMonths(when.plan, months)) - Date.parse(end)) / 864e5) : 0; return n < 0 ? U.days(-n, "day", "days") + " before the finish" : ""; }
+    /** The dates the test can take: the same as the baseline's, and one kept from before that is no longer offered. */
+    function testDates(when) { var v = test["f-months"], has = v === undefined || when.list.some(function (x) { return Number(x[0]) === v; }); return has ? when.list : when.list.concat([[String(v), C.usDate(C.addMonths(when.plan, v))]]); }
+    /* the boxes that are not a cost line: a test of one moves the lines and the results, and has no amount of its own */
+    function fieldTest(key, f) { if (X) f.detail.test = Object.assign(testBox(key, f, 0, 0), { amount: null, diff: null }); return f; }
     priceField.wrong = function (v) { if (v === "") return null; var n = priceField.per === "sf" ? v * sf : v; return n < cfg.price_box.min || n > cfg.price_box.max ? "From " + money(cfg.price_box.min) + " to " + money(cfg.price_box.max) + "." : null; };
-    priceField.detail = { test: Object.assign(testBox("price", priceField, price, TW ? TW.t.price / 100 : 0), { gain: true }) };
-    var late = fits(ctx), lastMonth = r.sale_month || model.sale.month + t.months, when = T.sale(ctx);
-    var finance = { key: "financing", label: "Financing", cost: true, whole: ok ? F.whole.financing : null, total: F.cents.financing / 100, share: F.cents.financing / F.total, test: tv(FT ? FT.whole.financing : 0), testReal: FT ? FT.cents.financing / 100 : undefined, fields: [{ id: "f-rate", label: "Interest rate", kind: "percent", v: t.rate, unit: "a year", note: pf.rate_placeholder ? "Placeholder. " + (pf.rate_note || "") : null, wrong: range(B.rate.min, B.rate.max, pct, B.rate.least), set: function (v) { setKey("rate", v); }, back: back(Math.abs(t.rate - pub.rate) > 1e-9, pct(pub.rate), function () { setKey("rate", pub.rate, { what: "Interest rate, back to published", box: null }); }) }],
-      lines: [{ id: "l-fee", name: "Loan fees", total: F.fee.cents / 100, whole: F.fee.whole, testWhole: tv(FT ? FT.fee.whole : 0), testReal: FT ? FT.fee.cents / 100 : undefined, start: mon(model.loan.start_month), end: mon(model.loan.start_month), at: [model.loan.start_month, model.loan.start_month], curveText: "At loan closing", bar: true }, { id: "l-interest", name: "Interest", total: F.interest.cents / 100, whole: F.interest.whole, testWhole: tv(FT ? FT.interest.whole : 0), testReal: FT ? FT.interest.cents / 100 : undefined, start: mon(model.loan.start_month), end: mon(lastMonth), at: [model.loan.start_month, lastMonth], curveText: "On the balance", bar: true }] };
+    var listed = (pf.prices || []).filter(function (x) { return x.price === t.price; })[0];
+    function priceMath(v) { return money(v) + " / " + C.dollars(sf * 100) + " SF = $" + (v / sf).toFixed(2) + "/SF"; }
+    priceField.detail = { asm: V.asm(O, "price", [listed ? listed.label + ". " + listed.source : "Your number. Was " + U.usdPlain(pub.price) + ".", comps ? "Comps " + U.usdPlain(comps.low) + " to " + U.usdPlain(comps.high) + (comps.source ? ": " + comps.source : "") : ""], sf ? [priceMath(price), TW && TW.t.price !== t.price ? "Test: " + priceMath(TW.t.price / 100) : ""] : []), test: Object.assign(testBox("price", priceField, price, TW ? TW.t.price / 100 : 0), { gain: true }) };
+    var late = fits(ctx), lastMonth = r.sale_month || model.sale.month + t.months, when = T.sale(ctx), testEarly = X && X.on && test["f-months"] !== undefined ? earlyBy(test["f-months"]) : "";
+    var finance = { key: "financing", label: "Financing", cost: true, whole: ok ? F.whole.financing : null, total: F.cents.financing / 100, share: F.cents.financing / F.total, test: tv(FT ? FT.whole.financing : 0), testReal: FT ? FT.cents.financing / 100 : undefined, fields: [fieldTest("f-rate", { id: "f-rate", label: "Interest rate", kind: "percent", v: t.rate, unit: "a year", note: pf.rate_placeholder ? "Placeholder. " + (pf.rate_note || "") : null, detail: { asm: V.asm(O, "rate", [Math.abs(t.rate - pub.rate) > 1e-9 ? "Your number. Was " + pct(pub.rate) + "." : "", pf.rate_note], []) }, wrong: range(B.rate.min, B.rate.max, pct, B.rate.least), set: function (v) { setKey("rate", v); }, back: back(Math.abs(t.rate - pub.rate) > 1e-9, pct(pub.rate), function () { setKey("rate", pub.rate, { what: "Interest rate, back to published", box: null }); }) })],
+      lines: [{ id: "l-fee", label: "Loan fees", detail: { asm: V.asm(O, "fee", [rowNote("loan_fees") || "No source on file"], [dollarsOf(F.fee.whole) + " lump sum"]) }, name: "Loan fees", total: F.fee.cents / 100, whole: F.fee.whole, testWhole: tv(FT ? FT.fee.whole : 0), testReal: FT ? FT.fee.cents / 100 : undefined, start: mon(model.loan.start_month), end: mon(model.loan.start_month), at: [model.loan.start_month, model.loan.start_month], curveText: "At loan closing", bar: true }, { id: "l-interest", label: "Interest", detail: { asm: V.asm(O, "interest", ["Worked out month by month from the loan balance" + (t.months > 0 ? ", and on the full loan for each month past the money plan" : ""), Math.abs(t.rate - pub.rate) > 1e-9 ? "" : rowNote("interest")], ok ? [V.interestMath(t.rate, r.raw.flows.interest, F.interest.whole), TW && Math.abs(FT.interest.cents - F.interest.cents) >= 1 ? "Test: " + V.interestMath(TW.t.rate, TW.r.raw.flows.interest, FT.interest.whole) : ""] : []) }, name: "Interest", total: F.interest.cents / 100, whole: F.interest.whole, testWhole: tv(FT ? FT.interest.whole : 0), testReal: FT ? FT.interest.cents / 100 : undefined, start: mon(model.loan.start_month), end: mon(lastMonth), at: [model.loan.start_month, lastMonth], curveText: "On the balance", bar: true }] };
     /* open lines first, and what is final in one block at the bottom */
     var KEYS = [["predev", "Pre-development"], ["hard", "Hard costs"], ["soft", "Soft costs"]].concat(F.some ? [["holding", cfg.holding.label]] : []), anyFinal = !!finals && KEYS.some(function (k) { return F.groups[k[0]].some(function (l) { return finalOf(l).final; }); });
     var view = !anyFinal ? "category" : st.kindView || finals.opens || "bottom", costs;
@@ -442,17 +486,19 @@
     var out = [
       { key: "product", label: "Product", open: true, says: house ? C.plural(house.units, "unit", "units") + ", " + C.dollars(sf * 100) + " SF" : "", fields: [] },
       { key: "revenue", label: "Revenue", open: true, says: money(price) + " gross", fields: [priceField], whole: Math.round(price), test: tv(TW ? Math.round(TW.t.price / 100) : 0) },
-      { key: "land", label: "Land", says: money(t.land) + " value, not in cost", fields: [Object.assign(amount("f-land", t.land, function (v) { setKey("land", v); }, 0, 1e8), { label: "Land value", note: pf.land.note, steps: null, back: back(Math.abs(t.land - pub.land) > 1e-9, U.usdPlain(Math.round(pub.land * 100)), function () { setKey("land", pub.land, { what: "Land value, back to published", box: null }); }) })] }
+      { key: "land", label: "Land", says: money(t.land) + " value, not in cost", fields: [fieldTest("f-land", Object.assign(amount("f-land", t.land, function (v) { setKey("land", v); }, 0, 1e8, "f-land"), { label: "Land value", note: pf.land.note, detail: { asm: V.asm(O, "land", [Math.abs(t.land - pub.land) > 1e-9 ? "Your number. Was " + money(pub.land) + "." : "", pf.land.note], []) }, steps: null, back: back(Math.abs(t.land - pub.land) > 1e-9, U.usdPlain(Math.round(pub.land * 100)), function () { setKey("land", pub.land, { what: "Land value, back to published", box: null }); }) }))] }
     ].concat(costs, [
       { sum: true, key: "cost", label: "Total project cost", whole: ok ? L.whole(F.total) : null, total: F.total / 100, share: 1, test: tv(FT ? L.whole(FT.total) : 0), testReal: FT ? FT.total / 100 : undefined },
       { key: "sale", label: "Sale costs", cost: true, whole: S.whole, total: S.total, test: tv(ST ? ST.whole : 0), testReal: ST ? ST.total : undefined, lines: sale },
-      { key: "timing", label: "Timing", open: true, says: "closing " + mon(lastMonth), fields: [{ id: "f-months", label: "Sale date", pick: when.list, v: String(t.months), unit: t.months ? "+" + U.days(t.months, "month", "months") : "", set: function (v) { setKey("months", Number(v), { what: "Sale date", box: null }); },
-        says: late > 0 && late !== t.months ? [U.button("Use the schedule, +" + late, function () { clearRaw(ctx, "f-months"); setKey("months", late, { what: "Sale date", box: null }); ctx.render(); }, "link", fitsWords(ctx))] : "Listing moves with it" }] }
+      { key: "timing", label: "Timing", open: true, says: "closing " + mon(lastMonth), fields: [{ id: "f-months", label: "Sale date", pick: when.list, v: String(t.months), detail: { asm: V.asm(O, "months", [t.months ? "Your date. The money plan's is " + C.usDate(when.plan) : "The money plan's date"], [t.months ? C.usDate(when.plan) + (t.months > 0 ? " + " : " - ") + U.days(Math.abs(t.months), "month", "months") + " = " + C.usDate(when.date) : "", testEarly ? "Test: " + testEarly : ""]), test: !X ? null : { id: "f-months-t", label: "Sale date, test", pick: testDates(when), on: test["f-months"] !== undefined, v: String(test["f-months"] === undefined ? t.months : test["f-months"]),
+        set: function (v) { var same = v === "" || Number(v) === t.months; if (!same) st.testOn = true; O.setTest("f-months", same ? "" : Number(v), { what: "Sale date, test", box: null }); } } }, unit: t.months ? (t.months > 0 ? "+" : "-") + U.days(Math.abs(t.months), "month", "months") : "", set: function (v) { setKey("months", Number(v), { what: "Sale date", box: null }); },
+        says: [testEarly ? el("b", { class: "testt", id: "months-test-early", text: "Test: " + testEarly + ". " }) : null, when.after < 0 || (late > 0 && late !== t.months) ? [when.after < 0 ? el("b", { class: "badt", id: "months-early", text: U.days(-when.after, "day", "days") + " before the finish. " }) : null, late > 0 && late !== t.months ? U.button("Use the schedule, +" + late, function () { clearRaw(ctx, "f-months"); setKey("months", late, { what: "Sale date", box: null }); ctx.render(); }, "link", fitsWords(ctx)) : null].filter(Boolean) : "Listing moves with it"] }] }
     ]);
     if (!sf) out.shift(); else out[0].fields = null;
+    function tested() { return tidy(ctx, withTest(ctx, optionOf(ctx).now.inputs, test)); }
     return V.inputs(ctx, { sf: sf, cost: F.total / 100, live: live, timing: { last: lastMonth }, groups: out,
       kinds: anyFinal ? { view: view, pick: [["category", "By category"], ["bottom", "Final at the bottom"]], set: function (k) { st.kindView = k; } } : null,
-      test: X ? { on: X.on, any: X.any, set: function (on) { st.testOn = on; }, clear: function () { O.clearTest(); }, adopt: function () { O.adopt(tidy(ctx, withTest(ctx, optionOf(ctx).now.inputs, test))); st.testOn = false; } } : null });
+      test: X ? { on: X.on, any: X.any, n: X.n, set: function (on) { st.testOn = on; }, clear: function () { st.testOn = X.on; O.clearTest(); }, adopt: function () { O.adopt(tested()); st.testOn = undefined; }, save: function () { st.testOn = undefined; return O.saveTest(tested()); } } : null });
   }
   function clearRaw(ctx, id) { if (ctx.state.raw) { delete ctx.state.raw[id]; delete ctx.state.bad[id]; } }
 
@@ -554,9 +600,10 @@
     }), ret)];
     var W = work(ctx, O.now.inputs, "base"), X = testRun(ctx, O);
     if (W.r.missing) return [bar, V.page(inputs(ctx, O, W, null, X), V.card("plan_results", "Returns", null, el("p", { class: "note bad", id: "no-result", text: "No result: " + W.r.missing + "." })), null)];
-    var base = rows(ctx, W, view), last = lastTime(ctx, O.now.inputs, W, view), steps = (window.BudgetPlan || {}).RULES.grid, hard = groupRows(ctx, W)[1].real, pub = published(ctx), left = inputs(ctx, O, W, V.live(base, ret), X);
+    var base = rows(ctx, W, view), last = lastTime(ctx, O.now.inputs, W, view), steps = (window.BudgetPlan || {}).RULES.grid, hard = groupRows(ctx, W)[1].real, pub = published(ctx), left;
     /* the Test column: the option run again on its test values. Everything else on the page stays on the baseline */
     var tested = !X.on ? null : X.W.r.missing ? { problem: "No result: " + X.W.r.missing + "." } : { rows: rows(ctx, X.W, view) };
+    left = inputs(ctx, O, W, V.live(base, ret, tested), X);
     if (last) base.filter(function (x) { return x.key === "profit"; })[0].sub = last;
     var landToggle = U.toggle([["at_cost", "Land at cost"], ["at_market", "Land at " + money(W.t.land)]], view, function (k) { st.land = k; ctx.render(); }, "Land view");
     function scenario(which, label) {

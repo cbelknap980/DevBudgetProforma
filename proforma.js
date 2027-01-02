@@ -89,7 +89,9 @@
     var dates = model.dates, costs = model.costs, loan = model.loan, n = dates.length, m;
     var sale0 = model.sale.month, months = kase.months || 0, sale = sale0 + months;
     if (sale >= n) throw new CaseError("the sale would fall after the last month of the money plan");
-    var now = settings.now_month, end = model.months.construction_end;
+    // numbers dated after the sale: what is still to be added lands in the month of the sale, so no cost falls off behind it
+    var now = Math.min(settings.now_month, sale), end = model.months.construction_end;
+    if (sale <= end) throw new CaseError("the sale would fall before construction ends in the money plan");
     var cost = loanCost(model), owned = ownerCost(model), added = zeros(n);
     added[now] += settings.cost_delta || 0;
     var hard = spreadChange(costs.hard, kase.hard_add || 0, now, end);
@@ -111,6 +113,9 @@
     var holdBefore = settings.hold_before || 0, held = zeros(n);
     for (m = now + 1; m <= Math.min(end, sale); m++) { held[m] = holdBefore; added[m] += holdBefore; }
     for (m = 0; m < n; m++) cost[m] += added[m];
+    // a sale before the money plan's: the holding planned for the months after it is not paid
+    var saved = 0;
+    for (m = sale + 1; m < n; m++) saved += cost[m];
 
     var fixed = null;
     if (rule !== "full") {
@@ -155,7 +160,7 @@
       closing: closing, closing_owner: ownCall * closing,
       break_even: allCosts / (1 - pct), break_even_land: (allCosts + land) / (1 - pct),
       project_profit: sum(project),
-      hold_before: sum(held), hold_months: Math.max(0, Math.min(end, sale) - now),
+      hold_saved: saved, hold_before: sum(held), hold_months: Math.max(0, Math.min(end, sale) - now),
       /* the sale and what it pays back, as the workbook's block has it. Sale costs here are the ones paid at closing: a fixed cost of
          sale is paid at listing and sits in the cash calls. put_owner is all he put in before the sale, less what the loan handed back */
       payback: { price: price, sale_costs: price * pct, net: net, payoff: r.balance, closing: closing, closing_owner: ownCall * closing, after: left,
@@ -346,12 +351,12 @@
    *  A cost typed into the option is part of the plan: it lands over its line's months still to come in proportion to the plan, and the base
    *  interest is worked on it, as when the cost is changed in the workbook. The shock's hard cost keeps the workbook's shortcut on interest. */
   function optionCase(model, settings, t, shock) {
-    var now = settings.now_month, end = model.months.construction_end, costs = Object.assign({}, model.costs), adds = t.adds || {}, k = shock || {}, held = null, ends;
+    var now = Math.min(settings.now_month, model.sale.month + t.months), end = model.months.construction_end, costs = Object.assign({}, model.costs), adds = t.adds || {}, k = shock || {}, held = null, ends;
     var byLine = adds.lines ? placed(costs, adds.lines, now) : null;
     if (byLine) Object.assign(costs, byLine);
     else ["hard", "soft"].forEach(function (g) {
       if (!adds[g]) return;
-      ends = g === "soft" ? model.sale.month : end;
+      ends = g === "soft" ? Math.min(model.sale.month, model.sale.month + t.months) : end;
       held = spreadChange(costs[g], adds[g], now, ends);
       costs[g] = costs[g].map(function (v, i) { return v + held[i]; });
     });
@@ -434,7 +439,7 @@
     var staging = settings.fixed_cost_of_sale || 0, rows = [
       { key: "hard", v: group(["hard"]) + (kase.hard_add || 0) },
       { key: "before", v: group(OWNER_GROUPS) },
-      { key: "soft", v: group(["soft", "contingency"]) + model.holding_month * (sale - model.sale.month) + raw.hold_before },
+      { key: "soft", v: group(["soft", "contingency"]) + model.holding_month * Math.max(0, sale - model.sale.month) + raw.hold_before },
       { key: "over", v: settings.cost_delta || 0 },
       { key: "loan", v: raw.interest + model.loan.fee },
       { key: "selling", v: price * settings.cost_of_sale_pct + staging }

@@ -160,16 +160,17 @@
   // ---------------------------------------------------------------- the inputs
   var PERTEXT = { total: "", sf: "/SF", unit: "/unit", month: "/month", unsold: "/unit/month" };
   /** A line's number as words: $33,200/unit, 5.7%. */
-  function lineText(v, per) { return per === "pct" ? V.text("percent", v) + "%" : "$" + V.text("money", v) + (PERTEXT[per] || ""); }
+  function lineText(v, per) { return per === "pct" ? V.text("percent", v) : "$" + V.text("money", v) + (PERTEXT[per] || ""); }
   /** What the page reads beside the plan part of the rules. Numbers built before 1.4.0 carry none, and the parts that need it stay away. */
   function pageOf(ctx) { return cfgOf(ctx).plan_page || null; }
   function holdingOf(ctx) { var r = pageOf(ctx); return r && r.holding ? r.holding.ids || [] : null; }
-  /** The test of an option, kept to the lines it still has. */
-  function testOf(O, p) { var out = {}; Object.keys(O.test).forEach(function (k) { if (k === "price" || p.lines.some(function (l) { return l.id === k; })) out[k] = O.test[k]; }); return out; }
+  /** The test of an option, kept to the lines it still has and the fields still typed by hand. */
+  var SET_BY_CLOSE = { "f-m_sale": 1, "f-closings": 1 };
+  function testOf(O, p, cfg) { var out = {}; Object.keys(O.test).forEach(function (k) { if (k === "price" || (k.slice(0, 2) === "f-" && typeof O.test[k] === "number" && P.field(cfg, k.slice(2)) && !(P.closeOf(p) && SET_BY_CLOSE[k])) || p.lines.some(function (l) { return l.id === k; })) out[k] = O.test[k]; }); return out; }
   /** The option run again with each test value in place of its line's number: { p, r }, or null with no test switch on. */
   function testRun(ctx, O, p) {
-    var cfg = cfgOf(ctx), test = testOf(O, p), any = Object.keys(test).length > 0, st = ctx.state, on = st.testOn === undefined ? any : st.testOn, q = on ? P.withTest(p, test) : null;
-    return { on: on, any: any, test: test, p: q, r: q ? P.results(q, cfg, "base") : null };
+    var cfg = cfgOf(ctx), test = testOf(O, p, cfg), any = Object.keys(test).length > 0, st = ctx.state, on = st.testOn === undefined ? any : st.testOn, q = on ? P.withTest(p, test) : null;
+    return { on: on, any: any, n: Object.keys(test).length, test: test, p: q, r: q ? P.results(q, cfg, "base") : null };
   }
   /** What the reference project paid on the rows behind a line. Nothing here changes a number of this project. */
   function refOf(ctx, p, l) {
@@ -189,8 +190,18 @@
         }))), el("p", { class: "sm mut", text: "Numbers of " + C.usDate(R.as_of) + ". " + (sf ? C.dollars(sf * 100) + " finished SF" : "") + (units ? ", " + C.plural(units, "unit", "units") : "") + ". Reference only." }));
     };
   }
+  /** A rate per SF with as many decimals as its amount needs: one worked out from a total carries more than the box shows. */
+  function rateText(v, sf) { var x = lineText(v, "total"); for (var d = 3; d < 8 && Math.round(Number(x.replace(/[$,]/g, "")) * sf) !== Math.round(v * sf); d++) x = "$" + v.toLocaleString("en-US", { maximumFractionDigits: d }); return x; }
+  /** How a line gets to its amount, in words: its number, what it is taken by, and the amount the table shows. */
+  function mathOf(l, p, cfg, amount, of) {
+    if (l.v === "") return "Nothing typed yet";
+    var by = P.amountOf(Object.assign({}, l, { v: 1 }), p, P.timeline(p), cfg), units = num(p.units), x = lineText(l.v, l.per).replace(/\/.*$/, "");
+    if (l.per === "sf") x = rateText(l.v, by);
+    if (l.per === "total") return U.usdPlain(amount * 100) + " lump sum";
+    return x + " x " + (l.per === "pct" ? U.usdPlain(Math.round(by) * 100) + " " + of : l.per === "sf" ? C.dollars(by * 100) + " SF" + (units > 1 ? " (" + units + " units x " + C.dollars(num(p.sf) * 100) + ")" : "") : l.per === "unit" ? C.plural(units, "unit", "units") : l.per === "unsold" ? C.plural(by, "unit-month", "unit-months") + " unsold" : C.plural(by, "month", "months")) + " = " + U.usdPlain(amount * 100);
+  }
   function inputs(ctx, O, r, live, X) {
-    var p = O.now.inputs, cfg = cfgOf(ctx), st = ctx.state, t = P.timeline(p), sf = num(p.units) * num(p.sf), w = r.ok ? whole(r, p) : null, G = P.rulesOf(cfg).groups, comps = ctx.data.deal.comps, near = compsFor(ctx, p), seed = O.seed.inputs;
+    var p = O.now.inputs, cfg = cfgOf(ctx), st = ctx.state, t = P.timeline(p), sf = num(p.units) * num(p.sf), w = r.ok ? whole(r, p) : null, G = P.rulesOf(cfg).groups, comps = ctx.data.deal.comps, near = compsFor(ctx, p), seed = O.seed.inputs, filled = ctx.data.deal.filled || {}, from = ctx.data.deal.sources || {};
     var PR = pageOf(ctx), ids = holdingOf(ctx), steps = PR ? PR.click_steps : null, fixed = PR ? PR.fixed : null, test = X ? X.test : {}, tw = X && X.on && X.r.ok ? whole(X.r, X.p) : null, noTest = X && X.on && !X.r.ok;
     /* the view is his pick and never follows a value: a box stays where it is while he types in it */
     var view = !fixed ? "category" : st.kindView || fixed.opens || "bottom";
@@ -200,18 +211,35 @@
     /** The test value of a box: it shows the baseline's number until changed, and is a test only while it differs. */
     function testBox(key, id, label, kind, v, unit, wrong, table, lim, was, now) {
       var has = test[key] !== undefined;
-      return { id: id + "-t", kind: kind, v: has ? test[key] : v, label: label + ", test", unit: unit, steps: table, lim: lim, wrong: wrong, on: has, amount: has && tw ? now : null, diff: has && tw && w ? now - was : null,
+      return { id: id + "-t", kind: kind, v: has ? test[key] : v, label: label + ", test", unit: unit, steps: table, lim: lim, wrong: wrong, on: has, amount: has && tw ? now : null, diff: has && tw && w && was !== null ? now - was : null, blank: kind !== "percent" && v === "" && !has ? "none" : null,
         set: function (x) { var same = x === "" || P.near(x, v); if (!same) st.testOn = true; O.setTest(key, same ? "" : x, { what: label + ", test", box: id + "-t" }); } };
     }
     /** A test value kept in a line's basis, restated when the basis changes so its amount stays. */
     function restate(key, to) { if (test[key] === undefined) return; var out = Object.assign({}, O.test); if (to === null || to === undefined) delete out[key]; else out[key] = to; O.putTest(out); }
+    /** Where a field's number comes from, as sourceOf says it for a line. was: the published one as text. */
+    function fieldSource(key, was) {
+      var said = filled[key] || from[key] || "", none = p[key] === "" || p[key] === undefined;
+      return differs(p[key], seed[key]) ? "Your number. Was " + (was || "blank") + (said ? ": " + said : "") : said || (none ? "Blank, so not used" : "No source on file");
+    }
     function fld(key, label, unit, says, opt) {
       var d = P.field(cfg, key), kind = d.kind === "percent" ? "percent" : d.kind === "money" ? "money" : "number", was = seed[key];
-      return Object.assign({ id: "f-" + key, label: label, kind: kind, v: p[key], unit: unit, says: says, blank: d.required ? null : "none", wrong: function (v) { return P.wrong(d, v); }, set: function (v) { put(function (q) { q[key] = v; }); }, note: noteFor(ctx, p, key),
-        back: typeof was === "number" && differs(p[key], was) ? { text: V.text(kind, was) + (kind === "percent" ? "%" : ""), act: function () { put(function (q) { q[key] = was; }, { what: label + ", back to published", box: null }); } } : null }, opt || {});
+      var wrong = function (v) { return P.wrong(d, v); }, asm = V.asm(O, "f-" + key, [fieldSource(key, V.text(kind, was))], []);
+      return Object.assign({ id: "f-" + key, label: label, kind: kind, v: p[key], unit: unit, says: says, blank: d.required ? null : "none", wrong: wrong, set: function (v) { put(function (q) { q[key] = v; }); }, note: noteFor(ctx, p, key),
+        back: typeof was === "number" && differs(p[key], was) ? { text: V.text(kind, was), act: function () { put(function (q) { q[key] = was; }, { what: label + ", back to published", box: null }); } } : null,
+        detail: { asm: asm, test: X ? testBox("f-" + key, "f-" + key, label, kind, p[key], unit, wrong, null, null, null, null) : null } }, opt || {});
     }
-    function pick(key, label, list, says) { return { id: "f-" + key, label: label, pick: list, v: p[key], says: says, note: noteFor(ctx, p, key), set: function (v) { put(function (q) { q[key] = v; }, { what: label, box: null }); } }; }
+    /* a target is what the results are held against, not part of the cost model, so it has no test box */
+    function target(key, label, unit) { var f = fld(key, label, unit, ""); f.detail = { asm: f.detail.asm }; return f; }
+    function pick(key, label, list, says) { return { detail: { asm: V.asm(O, "f-" + key, [fieldSource(key, String(seed[key] || ""))], []) }, id: "f-" + key, label: label, pick: list, v: p[key], says: says, note: noteFor(ctx, p, key), set: function (v) { put(function (q) { q[key] = v; }, { what: label, box: null }); } }; }
     function at(l) { return P.amountOf(l, p, t, cfg); }
+    /** Another basis is not another number: the same amount in $/unit and in $/SF is the published one still. */
+    function sameAmount(l, pub) { var was = at(Object.assign({}, l, { v: pub.v, per: pub.per })); return Math.abs(at(l) - was) < 0.5 && (was !== 0 || Number(l.v) === Number(pub.v)); }
+    /** Where a line's number comes from: its source while it is the published number, and what it was once it is not. */
+    function sourceOf(l, pub) {
+      if (!pub) return "Line added by you";
+      var said = pub.note || filled[l.id] || from[l.id] || "", same = l.per === pub.per ? !differs(l.v, pub.v) : l.v !== "" && pub.v !== "" && sameAmount(l, pub);
+      return same ? said || "No source on file" : "Your number. Was " + (pub.v === "" ? "blank" : lineText(pub.v, pub.per)) + (said ? ": " + said : "");
+    }
     /** A line that can not be worked out yet: nothing typed, or a percent or a rate of something still blank. */
     function open(l) { return l.v === "" || !at(Object.assign({}, l, { v: 1 })); }
     function kindOf(l) { return fixed ? P.kindOf(l, { flips: O.flips, holding: ids, seed: seed.lines, rule: fixed.rule }) : null; }
@@ -230,7 +258,8 @@
         setName: function (text) { put(function (q) { on(q).name = text; }); },
         back: pub && pub.v !== "" && (differs(l.v, pub.v) || l.per !== pub.per) ? { text: lineText(pub.v, pub.per), act: function () { forget(id + "-t"); put(function (q) { var x = on(q); x.v = pub.v; x.per = pub.per; if (pub.note) x.note = pub.note; else delete x.note; }, { what: l.name + ", back to published", box: null }); if (l.per !== pub.per) restate(l.id, null); } } : null,
         drop: l.id === "land" ? null : function () { var at = p.lines.findIndex(function (x) { return x.id === l.id; }); put(function (q) { q.lines.splice(at, 1); }, { what: l.name + " removed", box: null }); restate(l.id, null); ctx.render(); },
-        detail: off ? null : { hint: "Test value" + (ctx.data.deal.reference ? ", and what " + ctx.data.deal.reference.name + " paid" : ""),
+        detail: off ? null : { hint: "Assumptions" + (ctx.data.deal.reference ? ", and what " + ctx.data.deal.reference.name + " paid" : ""),
+          asm: V.asm(O, l.id, [sourceOf(l, pub)], [mathOf(l, p, cfg, w ? w.lines[l.id] : Math.round(at(l)), g.pct_of), tw && (test[l.id] !== undefined || Math.abs(X.r.lines[l.id] - r.lines[l.id]) > 0.005) ? "Test: " + mathOf(Object.assign({}, l, { v: test[l.id] === undefined ? l.v : test[l.id] }), X.p, cfg, tw.lines[l.id], g.pct_of) : null]),
           test: testBox(l.id, id, l.name, boxKind, l.v, l.per === "pct" ? "% of " + g.pct_of : V.PER[l.per], wrong, table, lim, w ? w.lines[l.id] : 0, tw ? tw.lines[l.id] : 0),
           kind: kind ? { v: kind, rule: rule, flipped: kind !== rule, pick: [["fixed", "Fixed"], ["variable", "Variable"]], set: function (k) { O.flip(l.id, k === rule ? null : k, l.name); var shown = held(l) ? "holding" : l.g; ctx.state.open["g:" + (k === "fixed" ? "fx-" + shown : shown)] = true; } } : null,
           ref: l.g === "sale" ? null : refOf(ctx, p, l) },
@@ -246,7 +275,7 @@
       function add(lists, list) { return mine.reduce(function (a, l) { return a + lists[list][l.id]; }, 0); }
       return { key: o.as || key, label: label, cost: true, says: o.says, foot: o.foot, whole: w ? add(w, "lines") : shown || !mine.some(open) ? shown : null, total: r.ok ? add(r, "lines") : sum, share: r.ok && key !== "sale" ? add(r, "lines") / r.total : undefined, test: tv(tw ? add(tw, "lines") : 0), testReal: tw ? add(X.r, "lines") : undefined,
         add: function () {
-          var made; put(function (q) { made = P.newLine(q, key, cfg); if (o.newId) { var k = 1; while (q.lines.some(function (x) { return x.id === o.newId + k; })) k++; made.id = o.newId + k; } if (o.newPer) made.per = o.newPer; q.lines.push(made); }, { what: "Line added to " + label, box: null });
+          var made; put(function (q) { made = P.newLine(q, key, cfg, Object.assign({}, O.notes, O.test, O.flips), o.newId ? o.newId.replace(/-$/, "") : null); if (o.newPer) made.per = o.newPer; q.lines.push(made); }, { what: "Line added to " + label, box: null });
           ctx.render(); var b = document.getElementById("l-" + made.id + "-name"); if (b) { b.focus(); b.select(); }
         },
         lines: mine.map(function (l) { return lineOf(l, g); }) };
@@ -262,8 +291,10 @@
         forget("f-price"); forget("f-price-t"); put(function (q) { q.price = made; q.price_per = per; }, { what: "Sale price, basis", box: null }); restate("price", mine); ctx.render();
       },
       back: seed.price !== "" && (differs(p.price, seed.price) || p.price_per !== seed.price_per) ? { text: lineText(seed.price, seed.price_per), act: function () { forget("f-price-t"); put(function (q) { q.price = seed.price; q.price_per = seed.price_per; }, { what: "Sale price, back to published", box: null }); if (p.price_per !== seed.price_per) restate("price", null); } } : null,
-      detail: { test: Object.assign(testBox("price", "f-price", "Sale price", "money", p.price, V.PER[p.price_per], priceWrong, steps ? steps.price[p.price_per] : null, [0, 1e9], Math.round(r.ok ? r.gross : 0), X && X.r && X.r.ok ? Math.round(X.r.gross) : 0), { gain: true }) },
+      detail: { asm: V.asm(O, "price", [p.price !== "" && seed.price !== "" && Math.abs(unit - seedUnit) < 0.005 ? filled.price_unit || "No source on file" : sourceOf({ v: p.price, per: p.price_per, id: "price" }, { v: seed.price, per: seed.price_per, note: filled.price_unit }), near && near.source ? "Comps: " + near.source : ""], r.ok ? [priceMath(p, r.gross), X && X.r && X.r.ok && Math.abs(X.r.gross - r.gross) > 0.005 ? "Test: " + priceMath(X.p, X.r.gross) : null] : []),
+        test: Object.assign(testBox("price", "f-price", "Sale price", "money", p.price, V.PER[p.price_per], priceWrong, steps ? steps.price[p.price_per] : null, [0, 1e9], Math.round(r.ok ? r.gross : 0), X && X.r && X.r.ok ? Math.round(X.r.gross) : 0), { gain: true }) },
       says: [p.price === "" ? "" : p.price_per === "unit" ? (num(p.sf) ? "$" + (unit / p.sf).toFixed(2) + "/SF" : "") : money(unit) + "/unit", near ? ". Comps $" + C.compact(Math.round(near.low * 100), 2) + " to $" + C.compact(Math.round(near.high * 100), 2) : ""] };
+    function priceMath(q, gross) { return q.price_per === "total" ? money(gross) + " for the whole project" : (q.price_per === "sf" ? rateText(q.price, num(q.units) * num(q.sf)) : lineText(q.price, "total")) + " x " + (q.price_per === "sf" ? C.dollars(num(q.units) * num(q.sf) * 100) + " SF" : C.plural(num(q.units), "unit", "units")) + " = " + money(gross); }
     var area = sf ? C.dollars(sf * 100) + " SF" : "", months = function (n) { return "months " + n; };
     /* the cost groups as shown: a holding line keeps its published group in the numbers and shows in a group of its own */
     function held(l) { return ids !== null && l.g !== "sale" && P.holds(l, ids); }
@@ -281,7 +312,8 @@
     function alive(x) { return x.mine.length > 0; }
     var finance = { key: "financing", label: "Financing", cost: true, whole: w ? w.fin : null, total: r.ok ? r.fee + r.interest : 0, share: r.ok ? (r.fee + r.interest) / r.total : undefined, test: tv(tw ? tw.fin : 0), testReal: tw ? X.r.fee + X.r.interest : undefined,
       fields: [fld("ltc", "Loan to cost limit", ""), fld("ltv", "Loan to value limit", ""), fld("loan_override", "Loan amount, if set", "$", !r.ok ? "" : !(num(p.loan_override) > 0) ? money(r.loan.amount) + " from the limits" : num(p.loan_override) > r.total ? "more than total project cost" : ""), fld("rate", "Interest rate", "a year"), fld("loan_fee_pct", "Loan fee rate", "of loan")],
-      lines: r.ok ? [{ id: "l-loan-fee", name: "Loan fee", total: r.fee, whole: w.fee, testWhole: tv(tw ? tw.fee : 0), testReal: tw ? X.r.fee : undefined, start: t.pre, end: t.pre, curveText: "At loan closing", bar: true }, { id: "l-loan-interest", name: "Interest reserve", total: r.interest, whole: w.interest, testWhole: tv(tw ? tw.interest : 0), testReal: tw ? X.r.interest : undefined, start: t.pre, end: r.loan.paid_month, curveText: "On the balance", bar: true }] : [] };
+      lines: r.ok ? [{ id: "l-loan-fee", label: "Loan fee", detail: { asm: V.asm(O, "l-loan-fee", ["Worked out from this plan's loan"], [feeMath(p, r, w.fee), tw && Math.abs(X.r.fee - r.fee) > 0.005 ? "Test: " + feeMath(X.p, X.r, tw.fee) : ""]) }, name: "Loan fee", total: r.fee, whole: w.fee, testWhole: tv(tw ? tw.fee : 0), testReal: tw ? X.r.fee : undefined, start: t.pre, end: t.pre, curveText: "At loan closing", bar: true }, { id: "l-loan-interest", label: "Interest reserve", detail: { asm: V.asm(O, "l-loan-interest", ["Worked out month by month from this plan's loan balance"], [V.interestMath(num(p.rate), r.rows.interest, w.interest), tw && Math.abs(X.r.interest - r.interest) > 0.005 ? "Test: " + V.interestMath(num(X.p.rate), X.r.rows.interest, tw.interest) : ""]) }, name: "Interest reserve", total: r.interest, whole: w.interest, testWhole: tv(tw ? tw.interest : 0), testReal: tw ? X.r.interest : undefined, start: t.pre, end: r.loan.paid_month, curveText: "On the balance", bar: true }] : [] };
+    function feeMath(q, x, fee) { return V.text("percent", num(q.loan_fee_pct)) + " x " + money(x.loan.amount) + " loan = " + money(fee); }
     var costs = [];
     if (view === "bottom") {
       var vars = SHOWN.map(function (k) { return shownGroup(k, "variable"); }).filter(alive), fix = SHOWN.map(function (k) { return shownGroup(k, "fixed"); }).filter(alive);
@@ -293,26 +325,30 @@
     } else costs = SHOWN.map(function (k) { return shownGroup(k).g; }).concat([finance]);
     /* closing month by unit: kept as months after completion, shown as the plan month */
     var typed = P.closeOf(p), closeAt = typed || P.closings(p), last = cfg.max_months - 1, timingFields;
-    function patternField(key, label, unit, says) { return typed ? Object.assign(fld(key, label, unit, "set by closing months"), { locked: true, back: { text: "the pattern", act: function () { closeAt.forEach(function (c, i) { forget("f-close-" + i); }); put(function (q) { delete q.close; }, { what: "Closing months back to the pattern", box: null }); } } }) : fld(key, label, unit, says); }
+    function patternField(key, label, unit, says) { return typed ? Object.assign(fld(key, label, unit, "set by closing months"), { locked: true, detail: { asm: V.asm(O, "f-" + key, ["Not used: the closing months are typed"], []) }, back: { text: "the pattern", act: function () { closeAt.forEach(function (c, i) { forget("f-close-" + i); }); put(function (q) { delete q.close; }, { what: "Closing months back to the pattern", box: null }); } } }) : fld(key, label, unit, says); }
     timingFields = [fld("m_pre", "Pre-development", "months", t.pre ? months("0 to " + (t.pre - 1)) : ""), fld("m_build", "Construction", "months", months(t.pre + " to " + (t.done - 1))), patternField("m_sale", "Completion to first closing", "months", "first closing in month " + t.first), patternField("closings", "Closings per month", "units", "last closing in month " + t.last)];
     /* a start month turns the plan's month numbers into dates on the cash flow card. It changes no figure */
     if (PR) {
       var starts = [["", "Month numbers"]], first = ctx.today().slice(0, 7) + "-01";
       for (var k = -12; k <= 36; k++) { var d = C.addMonths(first, k); starts.push([d.slice(0, 7), C.monthName(d)]); }
       if (p.begin && !starts.some(function (x) { return x[0] === p.begin; })) starts.push([p.begin, C.monthName(p.begin + "-01")]);
-      timingFields.unshift({ id: "f-begin", label: "Start month", pick: starts, v: p.begin || "", unit: "", says: p.begin ? "month 0 of the plan" : "",
+      timingFields.unshift({ detail: { asm: V.asm(O, "f-begin", [p.begin ? "Your pick" : "Not set"], []) }, id: "f-begin", label: "Start month", pick: starts, v: p.begin || "", unit: "", says: p.begin ? "month 0 of the plan" : "",
         set: function (v) { put(function (q) { if (v) q.begin = v; else delete q.begin; }, { what: "Start month", box: null }); } });
     }
     if (PR && r.ok && closeAt.length === num(p.units)) closeAt.forEach(function (c, i) {
-      timingFields.push({ id: "f-close-" + i, label: "Closing month, unit " + (i + 1), kind: "number", v: t.done + c, unit: "month", says: c === 0 ? "at completion" : c + (c === 1 ? " month" : " months") + " after completion",
+      timingFields.push({ detail: { asm: V.asm(O, "f-close-" + i, [typed ? "Your months" : "The pattern: " + C.plural(num(p.m_sale), "month", "months") + " to the first closing, then " + V.text("number", num(p.closings)) + " a month"], []) }, id: "f-close-" + i, label: "Closing month, unit " + (i + 1), kind: "number", v: t.done + c, unit: "month", says: c === 0 ? "at completion" : c + (c === 1 ? " month" : " months") + " after completion",
         wrong: function (v) { return v === "" ? "Needs a month." : Math.floor(v) !== v ? "Whole months only." : v < t.done ? "On or after completion, month " + t.done + "." : v > last ? "The plan's limit is month " + last + "." : null; },
-        set: function (v) { put(function (q) { var now = P.closeOf(q) || P.closings(q); now[i] = v - t.done; q.close = now; }); } });
+        set: function (v) { put(function (q) { var now = P.closeOf(q) || P.closings(q); now[i] = v - t.done; q.close = now; });
+          /* the two fields of the pattern stand down, and a test on them with it: it would be kept with nothing on screen to clear it */
+          if (Object.keys(SET_BY_CLOSE).some(function (k) { return O.test[k] !== undefined; })) { var kept = Object.assign({}, O.test); Object.keys(SET_BY_CLOSE).forEach(function (k) { delete kept[k]; forget(k + "-t"); }); O.putTest(kept); } } });
     });
     var unitsField = fld("units", "Units", "");
     unitsField.set = function (v) { var had = !!typed; closeAt.forEach(function (c, i) { forget("f-close-" + i); }); put(function (q) { q.units = v; delete q.close; }); if (had) ctx.say("The number of units changed, so the closing months went back to the pattern. Undo brings them back."); };
+    /** The option with the test values as its own numbers. A number that was in test is the owner's, so its source goes. */
+    function tested() { var q = P.withTest(p, test); q.lines.forEach(function (l) { if (test[l.id] !== undefined) delete l.note; }); return q; }
     return V.inputs(ctx, { sf: sf, cost: r.ok ? r.total : 0, live: live, timing: { last: t.last },
       kinds: fixed ? { view: view, pick: [["category", "By category"], ["bottom", "Fixed at the bottom"]], set: function (k) { st.kindView = k; } } : null,
-      test: X ? { on: X.on, any: X.any, set: function (on) { st.testOn = on; }, clear: function () { O.clearTest(); }, adopt: function () { var q = P.withTest(p, test); q.lines.forEach(function (l) { if (test[l.id] !== undefined) delete l.note; }); O.adopt(q); st.testOn = false; } } : null,
+      test: X ? { on: X.on, any: X.any, n: X.n, set: function (on) { st.testOn = on; }, clear: function () { st.testOn = X.on; O.clearTest(); }, adopt: function () { O.adopt(tested()); st.testOn = undefined; }, save: function () { st.testOn = undefined; return O.saveTest(tested()); } } : null,
       groups: [
         { key: "product", label: "Product", open: true, says: [p.units === "" ? "" : p.units + (p.units === 1 ? " unit" : " units"), area].filter(Boolean).join(", "), fields: [unitsField, fld("sf", "Finished SF per unit", "SF", area && area + " total")] },
         { key: "revenue", label: "Revenue", open: true, says: unit && num(p.units) ? money(unit * num(p.units)) + " gross" : "", fields: [price], whole: r.ok ? Math.round(r.gross) : null, test: tv(X && X.r && X.r.ok ? Math.round(X.r.gross) : 0) }
@@ -321,7 +357,7 @@
         group("sale", byKey.sale.label, p.lines.filter(function (l) { return l.g === "sale"; })),
         { key: "timing", label: "Timing", says: t.n + " months", fields: timingFields },
         { key: "partner", label: "Partnership", says: p.partner === "Yes" ? C.percent(1 - num(p.gc_profit), 0) + " / " + C.percent(num(p.gc_profit), 0) : "none", fields: [pick("partner", "Builder partner", [["Yes", "Yes"], ["No", "No"]])].concat(p.partner === "Yes" ? [fld("gc_profit", "Partner's share of profit", ""), fld("gc_calls", "Partner's share of cash calls", ""), pick("return_first", "Land equity returned before the split", [["Yes", "Yes"], ["No", "No"]])] : []).concat(P.field(cfg, "land_owed") ? [fld("land_owed", "Mortgage on the land", "$", "paid off at loan closing")] : []) },
-        { key: "targets", label: "Targets", fields: [fld("min_margin", "Minimum margin on cost", ""), fld("opp", "Discount rate", "a year")] }
+        { key: "targets", label: "Targets", fields: [target("min_margin", "Minimum margin on cost", ""), target("opp", "Discount rate", "a year")] }
       ]) });
   }
   /** Where a number filled in by a refresh came from, for as long as it is still that number. */
@@ -394,9 +430,10 @@
     var X = testRun(ctx, O, p);
     if (!r.ok) return [bar, V.page(inputs(ctx, O, r, null, X), V.card("plan_results", "Returns", null, el("ul", { class: "problems", id: "plan-problems" }, r.problems.map(function (x) { return el("li", { "data-key": x.key, text: x.message }); }))), null)];
     even = P.breakEven(p, cfg, "base");
-    var rows = resultRows(p, r, even), cells = P.grid(p, cfg), steps = P.rulesOf(cfg).grid, unit = P.priceUnit(p), hardSf = num(p.units) * num(p.sf) ? r.groups.hard / (num(p.units) * num(p.sf)) : 0, left = inputs(ctx, O, r, V.live(rows, cfg), X);
+    var rows = resultRows(p, r, even), cells = P.grid(p, cfg), steps = P.rulesOf(cfg).grid, unit = P.priceUnit(p), hardSf = num(p.units) * num(p.sf) ? r.groups.hard / (num(p.units) * num(p.sf)) : 0, left;
     /* the Test column: the option run again on its test values. Everything else on the page stays on the baseline */
     var tested = !X.on ? null : X.r.ok ? { rows: resultRows(X.p, X.r, P.breakEven(X.p, cfg, "base")) } : { problem: X.r.problems[0].message };
+    left = inputs(ctx, O, r, V.live(rows, cfg, tested), X);
     function scenario(which, label) {
       var x = P.results(p, cfg, which), pre = which === "downside" ? "d_" : "u_";
       function f(key, text) { var d = P.field(cfg, pre + key), kind = d.kind === "percent" ? "percent" : "number", was = O.seed.inputs[pre + key]; return { id: "f-" + pre + key, label: text, kind: kind, v: p[pre + key], wrong: function (v) { return v === "" ? "Needs a number." : P.wrong(d, v) || V.wrongWay(which, key, v); }, set: function (v) { var q = clone(current(ctx, V.options(ctx, O.seed).now.inputs)); q[pre + key] = v; O.write(q); },

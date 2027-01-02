@@ -4,7 +4,7 @@
 (function () {
   "use strict";
   var C = window.BudgetCore, L = window.BudgetLogic, S = window.BudgetStore, D = window.BudgetSide, U = window.BudgetUI, X = window.BudgetCharts, T = window.BudgetTabs = window.BudgetTabs || {};
-  var el = U.el, V = T.plan = {};
+  var el = U.el, V = T.plan = {}, latest = null;
 
   function stamp() { return new Date().toISOString().replace(/\.\d+Z$/, "Z"); }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -22,19 +22,31 @@
     function fresh() { var x = S.optionsOf(ctx.store(), id, seed); return x.list.filter(function (o) { return o.name === x.at; })[0]; }
     function picture(what) { var o = fresh(), p = { what: what || "", test: D.testOf(ctx.side(), id, v.at), flips: D.flipsOf(ctx.side(), id, v.at) }; if (o.follows) p.follows = true; else p.inputs = clone(o.inputs); return p; }
     function focused() { var a = acting || document.activeElement, f = a && a.getAttribute ? a.getAttribute("data-for") || a.getAttribute("data-f") : null; return f ? { box: f, what: a.getAttribute("data-what") || a.getAttribute("aria-label") || "" } : {}; }
-    function keep(o) { var f = focused(), what = (o && o.what) || f.what || "the last change", box = o && o.box !== undefined ? o.box : f.box; ctx.mutateSteps(function (h) { return D.record(h, id, v.at, picture(what), box || null, V.stepLimit(ctx)); }); }
+    function looks() { return JSON.stringify(picture("")); }
+    function keep(o) { var f = focused(), what = (o && o.what) || f.what || "the last change", box = o && o.box !== undefined ? o.box : f.box; if (box !== st.typing) st.typing = null; /* a change from anywhere else ends the typing */ ctx.mutateSteps(function (h) { return D.record(h, id, v.at, picture(what), box || null, V.stepLimit(ctx)); }); }
     function put(inputs) { ctx.mutate(function (s) { return S.edit(S.begin(s, id, seed), id, v.at, inputs, seed, stamp()); }); }
     /* a test or a mark goes with an option the browser keeps, so the option on screen is written down with it */
-    function aside(fn) { ctx.mutate(function (s) { var kept = S.begin(s, id, seed); return kept === s ? null : kept; }); ctx.mutateSide(fn); }
-    function show(p) {
+    function aside(fn) { ctx.mutate(function (s) { var kept = S.begin(s, id, seed); return kept === s ? null : kept; }); return ctx.mutateSide(fn); }
+    function lay(p) {
       ctx.mutate(function (s) { s = S.begin(s, id, seed); return p.follows ? S.follow(s, id, v.at) : S.edit(s, id, v.at, p.inputs, seed, stamp()); });
       ctx.mutateSide(function (x) { return D.setBoth(x, id, v.at, p.test, p.flips); });
-      st.raw = {}; st.bad = {}; st.testOpen = {};
     }
+    function show(p) { lay(p); st.typing = null; st.raw = {}; st.bad = {}; st.testOpen = {}; }
     function turn(which) { var r = null; ctx.mutateSteps(function (h) { r = D[which](h, id, v.at, picture("")); return r ? r.history : null; }); if (r) { show(r.snap); ctx.say(""); } return !!r; }
-    return { seed: seed, list: v.list, at: v.at, now: now, was: st.opened[now.name], test: D.testOf(ctx.side(), id, v.at), flips: D.flipsOf(ctx.side(), id, v.at), next: D.next(ctx.steps(), id, v.at),
+    return latest = { seed: seed, list: v.list, at: v.at, now: now, was: st.opened[now.name], test: D.testOf(ctx.side(), id, v.at), flips: D.flipsOf(ctx.side(), id, v.at), notes: D.notesOf(ctx.side(), id, v.at), next: D.next(ctx.steps(), id, v.at),
       write: function (inputs, o) { ctx.say(""); keep(o); put(inputs); },
       change: function (fn) { ctx.mutate(function (s) { return fn(S.begin(s, id, seed), id); }); },
+      /** A box whose value is refused goes back to the number it had when typing began, and the step that typing opened goes with it. */
+      cancel: function (box) {
+        var f = st.from; if (!f || f.box !== box || f.at !== id + "|" + v.at || !f.wrote) return;
+        f.wrote = false; ctx.mutateSteps(function (h) { var r = D.cancel(h, id, v.at, box, f.redo); return r ? r.history : null; }); lay(f.snap); f.now = looks();
+      },
+      /** Typing begins in a box: how the option is now, kept on the page, since a full browser store may hold no steps to go back to. */
+      begin: function (box) { V.seal(ctx, box); st.typing = box; st.from = { box: box, at: id + "|" + v.at, snap: picture(""), redo: D.stepsOf(ctx.steps(), id, v.at).redo, wrote: false, now: looks() }; },
+      /** Whether typing in a box goes on: same box, same option, and nothing changed since its last key. A change from another window ends it,
+       *  so a value refused after that puts back what the other window saved too. */
+      goesOn: function (box) { var f = st.from; return st.typing === box && !!f && f.at === id + "|" + v.at && f.now === looks(); },
+      wrote: function () { if (st.from) { st.from.wrote = true; st.from.now = looks(); } },
       /** One test value: the line's id or "price", and the value in the line's own basis. An empty value takes it out. */
       setTest: function (key, value, o) { keep(o); aside(function (x) { return D.setTest(x, id, v.at, key, value); }); },
       /** A whole test at once, as a basis switch restates one. Not a step of its own: it rides with the write beside it. */
@@ -42,6 +54,14 @@
       clearTest: function () { keep({ what: "Clear test", box: null }); ctx.mutateSide(function (x) { return D.clearTest(x, id, v.at); }); st.raw = {}; st.bad = {}; },
       /** The test values become the option's own numbers, and the test is cleared. One step. */
       adopt: function (inputs) { keep({ what: "Make test the baseline", box: null }); put(inputs); ctx.mutateSide(function (x) { return D.clearTest(x, id, v.at); }); st.raw = {}; st.bad = {}; },
+      /** The test becomes an option of its own beside this one, which goes back to its baseline. The step is on this one. Returns the new name. */
+      saveTest: function (inputs) {
+        var made = null; keep({ what: "Save test as option", box: null });
+        ctx.mutate(function (s) { var x = S.duplicate(S.begin(s, id, seed), id, v.at, stamp()); made = x.name; return S.edit(x.store, id, made, inputs, seed, stamp()); });
+        ctx.mutateSide(function (x) { return D.moveTest(x, id, v.at, made); }); st.raw = {}; st.bad = {}; return made;
+      },
+      /** What is typed beside a line. It is words, so it is not a step of Undo: the box has the browser's own. */
+      setNote: function (key, text) { return aside(function (x) { return D.setNote(x, id, v.at, key, text); }); },
       flip: function (line, kind, name) { keep({ what: (name || "A line") + (kind ? " marked " + kind : " back to its own mark"), box: null }); aside(function (x) { return D.setFlip(x, id, v.at, line, kind); }); },
       /** Back on the published numbers, with no test and no flipped mark. One step. */
       reset: function () { keep({ what: "Reset", box: null }); ctx.mutate(function (s) { return S.follow(S.begin(s, id, seed), id, v.at); }); ctx.mutateSide(function (x) { return D.setBoth(x, id, v.at, null, null); }); st.raw = {}; st.bad = {}; st.testOpen = {}; },
@@ -50,7 +70,7 @@
   /** How many steps of an option are kept: the rules' number, and the store's own cap where the numbers are older than the rule. */
   V.stepLimit = function (ctx) { var u = (ctx.data.views || {}).undo; return u && u.steps ? u.steps : D.STEPS; };
   /** Leaving a box ends its step, so the next change to the same box is a new one. */
-  V.seal = function (ctx, box) { if (ctx.data && ctx.state.optionAt) ctx.mutateSteps(function (h) { var s = D.seal(h, ctx.data.id, ctx.state.optionAt, box); return s === h ? null : s; }); };
+  V.seal = function (ctx, box) { if (!box || ctx.state.typing === box) ctx.state.typing = null; if (ctx.data && ctx.state.optionAt) ctx.mutateSteps(function (h) { var s = D.seal(h, ctx.data.id, ctx.state.optionAt, box); return s === h ? null : s; }); };
   /* a box and the up and down buttons beside it are one place: going from one to the other does not end the step */
   function placeOf(n) { return n && n.getAttribute ? n.getAttribute("data-for") || n.getAttribute("data-f") : null; }
   /* The box a change comes from is the one the event is on, which is not always the one with the cursor in it: a list picked with the
@@ -141,21 +161,25 @@
     if (!/^-?(\d+\.?\d*|\.\d+)$/.test(t)) return { why: "Type a number." };
     return { v: kind === "percent" ? +(Number(t) / 100).toFixed(10) : Number(t) };
   };
+  /** An amount too wide for a box at its usual size: millions with cents. */
+  function wide(text) { return String(text).replace(/\D/g, "").length > 8; }
   /** o: { id, kind, v, label, wrong(v) returning a problem or null, set(v), blank (the hint in an empty box), cls } */
   V.box = function (ctx, o) {
     var st = ctx.state; st.raw = st.raw || {}; st.bad = st.bad || {};
-    var raw = st.raw[o.id], why = st.bad[o.id];
-    return el("input", { id: o.id, "data-f": o.id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": o.label, class: ("cellin " + (o.cls || "") + (why ? " bad" : "")).trim(), "aria-invalid": why ? "true" : null, title: why || null, placeholder: o.blank || null,
-      value: raw !== undefined ? raw : V.text(o.kind, o.v),
+    var raw = st.raw[o.id], why = st.bad[o.id], shown = raw !== undefined ? raw : V.text(o.kind, o.v);
+    return el("input", { id: o.id, "data-f": o.id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": o.label, class: ("cellin " + (o.cls || "") + (why ? " bad" : "") + (wide(shown) ? " long" : "")).trim(), "aria-invalid": why ? "true" : null, title: why || null, placeholder: o.blank || null,
+      value: shown,
       oninput: function (e) {
         var r = V.read(o.kind, e.target.value), bad = r.why || o.wrong(r.v);
+        /* typing that follows a click of the up or down button is a step of its own, so a refused value goes back to the clicked number */
+        if (latest && !latest.goesOn(o.id)) latest.begin(o.id);
         st.raw[o.id] = e.target.value;
-        if (bad) st.bad[o.id] = bad; else { delete st.bad[o.id]; o.set(r.v); }
+        if (bad) { st.bad[o.id] = bad; if (latest) latest.cancel(o.id); } else { delete st.bad[o.id]; o.set(r.v); if (latest) latest.wrote(); }
         ctx.render();
       },
       onkeydown: o.steps ? function (e) { if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return; e.preventDefault(); V.step(ctx, o, e.key === "ArrowUp" ? 1 : -1); ctx.render(); } : null,
       /* leaving a box tidies it where it stands: drawing the page here would swap the button under the pointer */
-      onblur: function (e) { if (!st.bad[o.id] && st.raw[o.id] !== undefined) { var r = V.read(o.kind, st.raw[o.id]); delete st.raw[o.id]; e.target.value = V.text(o.kind, r.v === "" ? o.v : r.v); } } });
+      onblur: function (e) { if (st.bad[o.id]) return; var r = V.read(o.kind, e.target.value); delete st.raw[o.id]; if (r.why) return; e.target.value = V.text(o.kind, r.v === "" ? o.v : r.v); e.target.classList.toggle("long", wide(e.target.value)); } });
   };
   function whyRow(ctx, id, span) { var why = ctx.state.bad && ctx.state.bad[id]; return why ? el("tr", { class: "why" }, el("td", { colspan: String(span) }, el("span", { class: "says bad", id: "why-" + id, role: "alert", text: why + " Not used until fixed." }))) : null; }
 
@@ -164,14 +188,14 @@
   function isOpen(ctx, g) { var o = ctx.state.open["g:" + g.key]; return o === undefined ? g.open === true : o; }
   /** Null where there is nothing to add up yet: a dash, never a zero. */
   function money(cents, real) { return cents === null ? el("span", { class: "mut", text: "-" }) :  el("span", { title: real === undefined ? null : U.exact(Math.round(real * 100)), text: U.usdPlain(cents) }); }
-  function perSfText(v, sf) { return sf ? "$" + (v / sf).toFixed(2) : ""; }
+  function perSfText(v, sf) { return sf ? (v / sf <= -0.005 ? "-" : "") + "$" + Math.abs(v / sf).toFixed(2) : ""; }
   function forget(ctx, id) { if (ctx.state.raw) { delete ctx.state.raw[id]; delete ctx.state.bad[id]; } }
   /** One click of an up or down button, or an arrow key in the box. f: the box, with steps (the rules' list for its basis) and lim, its
    *  lowest and highest in its own basis. A value the box refuses is a limit too: the number stays where it is. */
   V.step = function (ctx, f, dir) {
-    var st = ctx.state, raw = st.raw ? st.raw[f.id] : undefined, r = raw === undefined ? null : V.read(f.kind, raw), v = r && typeof r.v === "number" ? r.v : typeof f.v === "number" ? f.v : 0, lim = f.lim || [], next = C.step(v, dir, f.steps, lim[0], lim[1]);
+    var st = ctx.state, raw = st.raw && !(st.bad || {})[f.id] ? st.raw[f.id] : undefined, r = raw === undefined ? null : V.read(f.kind, raw), v = r && typeof r.v === "number" ? r.v : typeof f.v === "number" ? f.v : 0, lim = f.lim || [], next = C.step(v, dir, f.steps, lim[0], lim[1]);
     if (next === v || f.wrong(next)) return false;
-    forget(ctx, f.id); f.set(next);
+    forget(ctx, f.id); st.typing = null; f.set(next);
     return true;
   };
   function stepper(ctx, f) {
@@ -185,25 +209,53 @@
   function backTo(ctx, f) {
     return f.back ? el("button", { type: "button", class: "backto", id: f.id + "-back", tabindex: "-1", title: "Back to the published " + f.back.text, "aria-label": f.label + ", back to the published " + f.back.text, onclick: function () { forget(ctx, f.id); f.back.act(); ctx.render(); } }, "\u21A9\u00a0" + f.back.text) : null;
   }
-  /** The button that opens what is under a line: its test value, its fixed or variable mark, and what the reference project paid. */
-  function more(ctx, f) {
+  /** The button that opens what is under a line: its assumptions, its fixed or variable mark, and what the reference project paid.
+   *  skip: Tab passes it by, so it goes from one field's box to the next. The Assumptions button opens it from the keyboard. */
+  function more(ctx, f, skip) {
     if (!f.detail) return null;
-    var st = ctx.state, on = !!st.open["t:" + f.id], t = f.detail.test;
-    return el("button", { type: "button", class: "icon more" + (t && t.on ? " has" : ""), id: f.id + "-more", "data-f": f.id + "-more", "aria-expanded": on ? "true" : "false", "aria-label": (on ? "Close " : "Open ") + f.label, title: t && t.on ? "Test value on this line" : f.detail.hint || "Test value", onclick: function () { st.open["t:" + f.id] = !on; ctx.render(); } }, on ? "\u25BE" : "\u25B8");
+    var st = ctx.state, on = detailOn(ctx, f), a = f.detail.asm;
+    if (!a && !f.detail.kind && !f.detail.ref) return null;
+    return el("button", { type: "button", tabindex: skip ? "-1" : null, class: "icon more" + (a && a.text ? " has" : ""), id: f.id + "-more", "data-f": f.id + "-more", "aria-expanded": on ? "true" : "false", "aria-label": (on ? "Close " : "Open ") + f.label, title: f.detail.hint || "Assumptions", onclick: function () { st.open["t:" + f.id] = !on; ctx.render(); } }, on ? "\u25BE" : "\u25B8");
   }
-  /* test.gain: more is better on this line (the sale price), so a higher test shows in the good color and a lower one in the bad */
+  /** Open by its own arrow, or with every other line by the Assumptions button. Its own arrow wins. */
+  function detailOn(ctx, f) { var own = ctx.state.open["t:" + f.id]; return own === undefined ? !!ctx.state.asmAll : own; }
+  /** What stands behind a line, as detail.asm. from: where the number comes from. math: how it gets to its total, the test's under the
+   *  baseline's. Both are words the page makes from what it already shows. text: the owner's own, kept with the option. */
+  V.asm = function (O, key, from, math) { return { from: from.filter(Boolean), math: math.filter(Boolean), text: O.notes[key] || "", set: function (v) { return O.setNote(key, v); } }; };
+  /** How interest gets to its total: each month's balance times the rate, said as the average balance over the months that carry any. */
+  V.interestMath = function (rate, by, whole) {
+    var n = by.filter(function (v) { return v > 0.005; }).length;
+    if (!n || !rate) return V.text("percent", rate) + " a year = " + U.usdPlain(whole * 100);
+    return V.text("percent", rate) + " / 12 x " + C.plural(n, "month", "months") + " x " + U.usdPlain(Math.round(whole / (rate / 12 * n)) * 100) + " average balance = " + U.usdPlain(whole * 100);
+  };
+  function asmBox(ctx, f) {
+    var a = f.detail.asm, id = f.id + "-asm";
+    function row(k, list) { return list.length ? el("div", { class: "arow" }, el("span", { class: "ak", text: k }), el("div", { class: "av", "data-asm": k.toLowerCase() }, list.map(function (x) { return el("div", { text: x }); }))) : null; }
+    return el("div", { class: "asm" }, row("Source", a.from), row("Math", a.math), el("div", { class: "arow" }, el("label", { class: "ak", for: id, text: "Assumption" }),
+      el("textarea", { rows: "1", class: "asmtext", id: id, "data-f": id, maxlength: "2000", placeholder: "Type one", "aria-label": f.label + ", assumption", value: a.text,
+        oninput: function (e) { if (a.set(e.target.value) === false) ctx.render(); var b = document.getElementById(f.id + "-more"); if (b) b.classList.toggle("has", e.target.value.trim() !== ""); } })));
+  }
   function detailRows(ctx, f, span) {
-    var d = f.detail, t = d && d.test, parts = [];
-    if (!d || !ctx.state.open["t:" + f.id]) return [];
-    if (t) parts.push(el("div", { class: "dtest" }, el("label", { for: t.id, text: "Test" }), V.stepBox(ctx, t), el("span", { class: "unit", text: t.unit || "" }),
-      t.on ? el("span", { class: "dnow", id: t.id + "-says" }, t.amount === null || t.amount === undefined ? null : [el("b", { text: U.usdPlain(t.amount * 100) }), t.diff === null || t.diff === undefined ? null : [" ", el("span", { class: !t.diff ? "mut" : (t.diff > 0) === !!t.gain ? "dnc" : "upc", text: U.usdPlain(t.diff * 100, { plus: true }) }), el("span", { class: "mut", text: " against the baseline" })]],
-          t.held ? el("span", { class: "nmark on warn", title: t.held, text: "at paid" }) : null, U.button("Clear", function () { forget(ctx, t.id); t.set(""); ctx.render(); }, "link", "Back to the baseline's number"))
-        : el("span", { class: "mut sm", text: t.says || "Follows the baseline until changed." })));
-    if (d.kind) parts.push(el("div", { class: "dkind" }, el("span", { class: "mut", text: "Counts as" }), U.toggle(d.kind.pick, d.kind.v, function (k) { d.kind.set(k); ctx.render(); }, f.label + ", " + d.kind.pick.map(function (x) { return x[1].toLowerCase(); }).join(" or ")), d.kind.flipped ? el("span", { class: "nmark on", title: "Your mark. The rule gives " + d.kind.rule + ".", text: "flipped" }) : null));
-    if (d.ref) parts.push(d.ref());
-    var out = [el("tr", { class: "ln detail", "data-detail": f.id }, el("td", { colspan: String(span) }, el("div", { class: "dwrap" }, parts)))], w = t ? whyRow(ctx, t.id, span) : null;
-    if (w) out.push(w);
-    return out;
+    var d = f.detail, parts = [], own = ctx.state.open["t:" + f.id];
+    if (!d || !(d.asm || d.kind || d.ref) || !detailOn(ctx, f)) return [];
+    if (d.asm) parts.push(asmBox(ctx, f));
+    if (own) {
+      if (d.kind) parts.push(el("div", { class: "dkind" }, el("span", { class: "mut", text: "Counts as" }), U.toggle(d.kind.pick, d.kind.v, function (k) { d.kind.set(k); ctx.render(); }, f.label + ", " + d.kind.pick.map(function (x) { return x[1].toLowerCase(); }).join(" or ")), d.kind.flipped ? el("span", { class: "nmark on", title: "Your mark. The rule gives " + d.kind.rule + ".", text: "flipped" }) : null));
+      if (d.ref) parts.push(d.ref());
+    }
+    return [el("tr", { class: "ln detail", "data-detail": f.id }, el("td", { colspan: String(span) }, el("div", { class: "dwrap" }, parts)))];
+  }
+  /** The Test column: a box of its own beside the line's, in the test's color. It shows the baseline's number until changed. */
+  function testCell(ctx, f) {
+    var t = f && f.detail && f.detail.test;
+    return el("td", { class: "cin tbx" + (t && t.on ? " set" : "") }, t ? el("div", { class: "tboxw" }, t.pick ? select(ctx, t) : V.stepBox(ctx, t), t.on ? el("button", { type: "button", class: "tclr", id: t.id + "-clear", tabindex: "-1", title: "Back to the baseline's number", "aria-label": t.label + ", back to the baseline's number", onclick: function () { forget(ctx, t.id); t.set(""); ctx.render(); } }, "\u00d7") : null) : null);
+  }
+  /** A test value's amount and what it moves the line by. test.gain: more is better on this line (the sale price), so a higher test
+   *  shows in the good color and a lower one in the bad. */
+  function testSays(t, whole) {
+    if (!t || !t.on || t.amount === null || t.amount === undefined) return null;
+    return el("span", { class: "dnow", id: t.id + "-says" }, whole === undefined ? null : el("b", { text: U.usdPlain((whole === null ? t.amount : whole) * 100) }),
+      t.diff === null || t.diff === undefined ? null : el("span", { class: !t.diff ? "mut" : (t.diff > 0) === !!t.gain ? "dnc" : "upc", text: U.usdPlain(t.diff * 100, { plus: true }) }), t.held ? el("span", { class: "nmark on warn", title: t.held, text: "at paid" }) : null);
   }
   /**
    * groups, in order. A group is one of
@@ -212,60 +264,67 @@
    *   { sum: true, label, whole, total, share }
    *   { block: true, label, whole, total, share, says }      the head of a block of groups, as Fixed costs
    * whole: the whole dollars shown (they add up); total: the real amount, for the hover and per SF. test: the same whole dollars in the test.
-   * A line or a field can carry steps and lim (up and down buttons), back (the published value) and detail: { test, kind, ref }.
-   * o.test: { on, any, set(on), adopt(), clear() }, the Baseline or Test switch. o.kinds: { view, pick, set(view) }, how the lines are listed.
+   * A line or a field can carry steps and lim (up and down buttons), back (the published value) and detail: { test, asm, kind, ref }.
+   * o.test: { on, any, n, set(on), adopt(), save(), clear() }, the Test column. n: how many boxes are in test. o.kinds: { view, pick, set(view) }, how the lines are listed.
    */
   V.inputs = function (ctx, o) {
-    var st = ctx.state, timing = o.timing && st.inputsMode === "timing", T = !timing && o.test && o.test.on, span = T ? SPAN + 1 : SPAN, rows = [], some = o.groups.filter(function (g) { return !g.sum && !g.block && (g.fields || g.lines); });
+    var st = ctx.state, timing = o.timing && st.inputsMode === "timing", T = !timing && o.test && o.test.on, span = T ? SPAN + 2 : SPAN, lead = T ? "5" : "4", rows = [], some = o.groups.filter(function (g) { return !g.sum && !g.block && (g.fields || g.lines); });
     var allOpen = some.every(function (g) { return isOpen(ctx, g); });
     if (timing) { o.groups = o.groups.filter(function (g) { return g.key === "timing"; }).concat(o.groups.filter(function (g) { return g.cost; }).map(function (g) { return g.lines.length ? Object.assign({}, g, { fields: null, add: null }) : null; }).filter(Boolean)); some = o.groups; allOpen = some.every(function (g) { return isOpen(ctx, g); }); }
     function push(x) { if (x) rows.push(x); }
     /* the test's amount beside the baseline's, marked where the two differ */
     /* A row reads as changed by the test only when its real amount moved: the whole dollars of an untouched row can differ by one,
        because each column shares out its own rounding. real and was: the row's amount in the test and in the baseline, where it has them. */
-    function tcell(v, base, real, was) { var moved = typeof real === "number" && typeof was === "number" ? Math.abs(real - was) > 0.005 : v !== base; return T ? el("td", { class: "num tcol" + (v !== undefined && v !== null && moved ? " chg" : "") }, v === undefined ? null : money(v === null ? null : v * 100)) : null; }
+    function tcell(v, base, real, was, t) { var moved = typeof real === "number" && typeof was === "number" ? Math.abs(real - was) > 0.005 : v !== base; return T ? el("td", { class: "num tcol" + (v !== undefined && v !== null && moved ? " chg" : "") }, v === undefined ? null : v !== null && testSays(t, v) || money(v === null ? null : v * 100)) : null; }
     function sums(g, cls, first) {
       return el("tr", { class: cls, "data-group": g.key }, first, el("td", { class: "num", id: g.sum ? "total-" + g.key : null }, money(g.whole === null ? null : g.whole * 100, g.total)), tcell(g.test, g.whole, g.testReal, g.total),
-        el("td", { class: "num mut", text: g.whole === null ? "" : perSfText(g.total, o.sf) }), el("td", { class: "num mut pc", text: g.share === undefined || !isFinite(g.share) ? "" : C.percent(g.share, 1) }));
+        el("td", { class: "num mut psf", text: g.whole === null ? "" : perSfText(g.total, o.sf) }), el("td", { class: "num mut pc", text: g.share === undefined || !isFinite(g.share) ? "" : C.percent(g.share, 1) }));
     }
     o.groups.forEach(function (g) {
-      if (g.sum) { rows.push(sums(g, "total", el("td", { colspan: "4", text: g.label }))); return; }
-      if (g.block) { rows.push(sums(g, "blk", el("td", { colspan: "4" }, g.label, g.says ? el("span", { class: "gsays", text: g.says }) : null))); return; }
+      if (g.sum) { rows.push(sums(g, "total", el("td", { colspan: lead, text: g.label }))); return; }
+      if (g.block) { rows.push(sums(g, "blk", el("td", { colspan: lead }, g.label, g.says ? el("span", { class: "gsays", text: g.says }) : null))); return; }
       if (!g.fields && !g.lines) { rows.push(el("tr", { class: "grp", "data-group": g.key }, el("td", { colspan: String(span) }, el("span", { class: "caret" }), g.label, el("span", { class: "gsays", text: g.says })))); return; }
       var on = isOpen(ctx, g);
       function flip() { st.open["g:" + g.key] = !on; ctx.render(); }
-      rows.push(el("tr", Object.assign(U.clickable("grp click", flip), { "data-group": g.key, "aria-expanded": on ? "true" : "false" }), el("td", { colspan: "4" }, U.caret(on), g.label, g.says ? el("span", { class: "gsays", text: g.says }) : null),
-        el("td", { class: "num" }, g.cost ? money(g.whole === null ? null : g.whole * 100, g.total) : null), tcell(g.test, g.whole, g.testReal, g.total), el("td", { class: "num mut", text: g.cost && !timing && g.whole !== null ? perSfText(g.total, o.sf) : "" }), el("td", { class: "num mut pc", text: timing || g.share === undefined || !isFinite(g.share) ? "" : C.percent(g.share, 1) })));
+      rows.push(el("tr", Object.assign(U.clickable("grp click", flip), { "data-group": g.key, "aria-expanded": on ? "true" : "false" }), el("td", { colspan: lead }, U.caret(on), g.label, g.says ? el("span", { class: "gsays", text: g.says }) : null),
+        el("td", { class: "num" }, g.cost ? money(g.whole === null ? null : g.whole * 100, g.total) : null), tcell(g.test, g.whole, g.testReal, g.total), el("td", { class: "num mut psf", text: g.cost && !timing && g.whole !== null ? perSfText(g.total, o.sf) : "" }), el("td", { class: "num mut pc", text: timing || g.share === undefined || !isFinite(g.share) ? "" : C.percent(g.share, 1) })));
       if (!on) { (g.lines || []).concat(g.fields || []).forEach(function (l) { if (st.bad && (st.bad[l.id] || st.bad[l.id + "-t"])) st.open["g:" + g.key] = true; }); if (!st.open["g:" + g.key]) return; }
       (g.fields || []).forEach(function (f) {
-        rows.push(el("tr", { class: "ln" + askRow(f.note), "data-field": f.id }, el("td", null, more(ctx, f), el("label", { for: f.id, text: f.label }), mark(f.note)), /* a list with no unit beside it takes the unit's column too, so a month and its year fit in the narrow columns of the Timing view */
-          f.pick && !f.per && !f.unit ? el("td", { class: "cin", colspan: "2" }, select(ctx, f)) : [el("td", { class: "cin" }, f.pick ? select(ctx, f) : f.locked ? el("span", { class: "fixed mut", id: f.id, text: V.text(f.kind, f.v) }) : V.stepBox(ctx, f)), el("td", { class: "per", id: "unit-" + f.id }, f.per ? perSelect(f) : f.unit || "")],
-          el("td", { colspan: String(span - 3), class: "says", id: "says-" + f.id }, backTo(ctx, f), f.says || "")));
-        push(whyRow(ctx, f.id, span));
+        rows.push(el("tr", { class: "ln" + askRow(f.note), "data-field": f.id }, el("td", null, more(ctx, f, true), el("label", { for: f.id, text: f.label }), mark(f.note)), /* a list with no unit beside it takes the unit's column too, so a month and its year fit in the narrow columns of the Timing view */
+          f.pick && !(T ? f.detail && f.detail.test : f.per || f.unit) ? el("td", { class: "cin", colspan: "2" }, select(ctx, f)) : [el("td", { class: "cin" }, f.pick ? select(ctx, f) : f.locked ? el("span", { class: "fixed mut", id: f.id, text: V.text(f.kind, f.v) }) : V.stepBox(ctx, f)), T ? testCell(ctx, f) : null, el("td", { class: "per", id: "unit-" + f.id }, f.per ? perSelect(f) : f.unit || "")],
+          el("td", { colspan: String(T && !(f.pick && !(f.detail && f.detail.test)) ? span - 4 : span - 3), class: "says", id: "says-" + f.id }, backTo(ctx, f), T ? testSays(f.detail && f.detail.test) : null, f.says || "")));
+        push(whyRow(ctx, f.id, span)); if (T) push(whyRow(ctx, f.id + "-t", span));
         if (!timing) detailRows(ctx, f, span).forEach(push);
       });
       if (g.cost) {
         (g.lines || []).forEach(function (l) {
-          rows.push(timing ? timeRow(ctx, l, o) : costRow(ctx, l, o, tcell)); push(whyRow(ctx, l.id, span) || whyRow(ctx, l.id + "-start", span) || whyRow(ctx, l.id + "-end", span));
+          rows.push(timing ? timeRow(ctx, l, o) : costRow(ctx, l, o, tcell, T)); push(whyRow(ctx, l.id, span) || whyRow(ctx, l.id + "-start", span) || whyRow(ctx, l.id + "-end", span)); if (T) push(whyRow(ctx, l.id + "-t", span));
           if (!timing) detailRows(ctx, l, span).forEach(push);
         });
         if (g.add) rows.push(el("tr", { class: "ln addrow" }, el("td", { colspan: String(span) }, U.button("+ Line", g.add, "link", "Add a line to " + g.label))));
         if (g.foot) rows.push(el("tr", { class: "ln gfoot" }, el("td", { colspan: String(span), class: "says", text: g.foot })));
       }
     });
-    var head = timing ? ["", "Start month", "End month", "Curve", "Total", "", ""] : ["", "Input", "", "", "Total"].concat(T ? ["Test"] : [], ["$/SF", "% cost"]);
+    var head = timing ? ["", "Start month", "End month", "Curve", "Total", "", ""] : T ? ["", "Input", "Test", "", "", "Total", "Test total", "$/SF", "% cost"] : ["", "Input", "", "", "Total", "$/SF", "% cost"];
     var K = o.kinds, X = o.test, bar = !timing && (K || X) ? el("div", { class: "cardbar inbar" },
-      K ? U.toggle(K.pick, K.view, function (k) { K.set(k); ctx.render(); }, "How the cost lines are listed") : null, el("span", { class: "spacer" }),
+      K ? U.toggle(K.pick, K.view, function (k) { K.set(k); ctx.render(); }, "How the cost lines are listed") : null, el("button", { type: "button", class: "link", id: "asm-all", "aria-pressed": st.asmAll ? "true" : "false", title: "Source, math and your own words under every line", onclick: function () { st.asmAll = !st.asmAll; Object.keys(st.open).forEach(function (k) { if (k.slice(0, 2) === "t:") delete st.open[k]; }); ctx.render(); } }, st.asmAll ? "Hide assumptions" : "Assumptions"), el("span", { class: "spacer" }),
+      X ? el("button", { type: "button", class: "btn small testbtn" + (T ? " on" : ""), id: "test-column", "aria-pressed": T ? "true" : "false", title: T ? "Close the Test column. What is in it is kept." : "A second entry box beside every line, to try a number without changing the option", onclick: function () { X.set(!T); if (T) [st.raw, st.bad].forEach(function (m) { Object.keys(m || {}).forEach(function (k) { if (/-t$/.test(k)) delete m[k]; }); }); ctx.render(); } }, (T ? "Close test" : "Test column") + (X.n ? " (" + X.n + ")" : "")) : null) : null, testbar = !timing && T ? el("div", { class: "cardbar testbar", role: "group", "aria-label": "Test" }, el("span", { text: X.n ? C.plural(X.n, "number", "numbers") + " in test" : "Type in the Test column. The option does not change." }), el("span", { class: "spacer" }),
       X && X.any ? U.button("Make test the baseline", function () { X.adopt(); ctx.render(); }, "btn small", "Write the test values into this option and clear the test. Undo takes it back.") : null,
-      X && X.any ? U.button("Clear test", function () { X.clear(); ctx.render(); }, "btn small", "Drop every test value. Undo takes it back.") : null,
-      X ? U.toggle([["base", "Baseline"], ["test", "Test"]], T ? "test" : "base", function (k) { X.set(k === "test"); ctx.render(); }, "Baseline or test") : null) : null;
-    return el("section", { class: "card inputs", "data-card": "plan_inputs" }, el("div", { class: "hd" }, el("h2", { text: "Inputs" }), o.live ? el("div", { class: "live", "aria-hidden": "true" }, o.live.map(function (r) { return el("span", null, r.label + " ", el("b", { class: r.bad ? "badt" : null, text: r.text })); })) : null, el("div", { class: "sp" },
+      X && X.any ? U.button("Save test as option", function () { var made = X.save(); ctx.say(""); V.rename(ctx, "option", made, "option-name"); }, "btn small", "Keep the test values as an option of their own. This one goes back to its baseline.") : null,
+      X && X.any ? U.button("Clear test", function () { X.clear(); ctx.render(); }, "btn small", "Drop every test value. Undo takes it back.") : null) : null;
+    return el("section", { class: "card inputs", "data-card": "plan_inputs" }, el("div", { class: "hd" }, el("h2", { text: "Inputs" }), o.live ? el("div", { class: "live" + (o.live.test ? " two" : ""), "aria-hidden": "true" }, o.live.test ? el("span", { class: "lk" }, el("i", { text: "Base" }), el("i", { class: "lt", text: "Test" })) : null, o.live.map(function (r) { return el("span", { "data-live": r.key }, r.label + " ", el("span", { class: "lv" }, el("b", { class: r.bad ? "badt" : null, text: r.text }), r.test ? el("b", { class: "lt", text: r.test }) : null)); })) : null, el("div", { class: "sp" },
       U.button(allOpen ? "Collapse all" : "Expand all", function () { some.forEach(function (g) { st.open["g:" + g.key] = !allOpen; }); ctx.render(); }, "link", null),
-      o.timing ? U.toggle([["cost", "Cost"], ["timing", "Timing"]], timing ? "timing" : "cost", function (k) { st.inputsMode = k; ctx.render(); }, "Cost or timing of each line") : null)), bar,
-      el("table", { class: "plan" + (timing ? " timing" : "") + (T ? " t8" : ""), id: "plan-inputs" }, el("thead", null, el("tr", null, head.map(function (h, i) { return el("th", { class: (i > 3 || i === 1 || (timing && i === 2) ? "num" : "") + (!timing && i === head.length - 1 ? " pc" : "") || null, text: h }); }))), el("tbody", null, rows)));
+      o.timing ? U.toggle([["cost", "Cost"], ["timing", "Timing"]], timing ? "timing" : "cost", function (k) { st.inputsMode = k; ctx.render(); }, "Cost or timing of each line") : null)), bar, testbar,
+      el("table", { class: "plan" + (timing ? " timing" : "") + (T ? " t9" : ""), id: "plan-inputs" }, el("thead", null, el("tr", null, head.map(function (h, i) { return el("th", { class: (i > 3 || i === 1 || (!!T && i === 2) || (timing && i === 2) ? "num" : "") + (T && i === 2 ? " tbh" : "") + (!timing && i === head.length - 1 ? " pc" : !timing && i === head.length - 2 ? " psf" : "") || null, text: h }); }))), el("tbody", null, rows)));
   };
-  /** The results that stay in view at the top of the inputs once the page is scrolled past Returns. */
-  V.live = function (rows, cfg) { return ["total", "profit", "irr"].map(function (k) { var r = rows.filter(function (x) { return x.key === k; })[0], s = V.show(r, cfg); return { label: r.label, text: s.text.replace(k === "total" ? "-" : "", ""), bad: s.bad }; }); };
+  /** The results that stay in view at the top of the inputs once the page is scrolled past Returns. tested: the Test column's rows while it
+   *  is open, so a test typed far down the page shows what it does; { problem } when the test has no result. */
+  V.live = function (rows, cfg, tested) {
+    function one(list, k) { var r = list.filter(function (x) { return x.key === k; })[0], s = V.show(r, cfg); return { key: k, label: r.label, text: s.text.replace(k === "total" ? "-" : "", ""), bad: s.bad }; }
+    var out = ["total", "profit", "irr"].map(function (k) { var x = one(rows, k); if (tested) x.test = tested.rows ? one(tested.rows, k).text : "no result"; return x; });
+    out.test = !!tested;
+    return out;
+  };
   document.addEventListener("scroll", function (e) { if (e.target.classList && e.target.classList.contains("main")) document.body.classList.toggle("down", e.target.scrollTop > 260); }, true);
   /** Where a number came from, on hover: est for an estimate or a placeholder, src for a number with a source. */
   var FAR = /not counted until typed/i;
@@ -282,12 +341,12 @@
   function select(ctx, f) { return el("select", { class: "cellin", id: f.id, "data-f": f.id, "aria-label": f.label, onchange: function (e) { f.set(e.target.value); ctx.render(); } }, f.pick.map(function (p) { var o = el("option", { value: p[0], text: p[1] }); if (p[0] === f.v) o.selected = true; return o; })); }
   function nameCell(ctx, l) {
     var inner = l.setName ? el("textarea", { rows: "1", class: "linename", id: l.id + "-name", "data-f": l.id + "-name", "aria-label": "Line name", maxlength: "80", value: l.name, title: l.name, onkeydown: function (e) { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } }, oninput: function (e) { if (/\n/.test(e.target.value)) e.target.value = e.target.value.replace(/\s*\n\s*/g, " "); l.setName(e.target.value); } }) : el("label", { for: l.id, text: l.name });
-    return el("td", { class: "lname" + (l.detail ? " hasmore" : "") + (l.back ? " hasback" : "") + (l.chip ? " haschip" : "") + (l.setName && FAR.test(l.note || "") ? " far" : "") }, more(ctx, l), inner, mark(l.note), l.chip ? el("span", { class: "kchip " + l.chip.cls, title: l.chip.title || null, text: l.chip.text }) : null, l.tag || null, backTo(ctx, l), l.drop ? el("button", { type: "button", class: "icon drop", title: "Remove line", "aria-label": "Remove " + l.name, onclick: l.drop }, "\u00d7") : null);
+    return el("td", { class: "lname" + (l.detail ? " hasmore" : "") + (l.back ? " hasback" : "") + (l.chip ? " haschip" : "") + (l.setName && FAR.test(l.note || "") ? " far" : "") }, more(ctx, l), inner, mark(l.note), el("span", { class: "lx" }, l.chip ? el("span", { class: "kchip " + l.chip.cls, title: l.chip.title || null, text: l.chip.text }) : null, l.tag || null, backTo(ctx, l), l.drop ? el("button", { type: "button", class: "icon drop", title: "Remove line", "aria-label": "Remove " + l.name, onclick: function () { ["", "-t", "-start", "-end"].forEach(function (x) { forget(ctx, l.id + x); }); l.drop(); } }, "\u00d7") : null));
   }
-  function costRow(ctx, l, o, tcell) {
+  function costRow(ctx, l, o, tcell, T) {
     return el("tr", { class: "ln" + (l.off ? " off" : "") + (l.grey ? " final" : "") + askRow(l.note), "data-line": l.id, "data-kind": l.kindOf || null }, nameCell(ctx, l),
-      el("td", { class: "cin" }, l.set ? V.stepBox(ctx, l) : el("span", { class: "fixed", text: l.shown || "" })), el("td", { class: "per", colspan: "2" }, l.set ? perSelect(l) : l.perText || ""),
-      el("td", { class: "num" }, l.off ? el("span", { class: "mut", text: l.off }) : money(l.whole === null ? null : l.whole * 100, l.total)), tcell(l.off ? undefined : l.testWhole, l.whole, l.testReal, l.total), el("td", { class: "num mut", text: l.off || l.whole === null ? "" : perSfText(l.total, o.sf) }), el("td", { class: "num mut pc", text: l.off || l.whole === null || !o.cost || l.share === false ? "" : C.percent(l.total / o.cost, 1) }));
+      el("td", { class: "cin" }, l.set ? V.stepBox(ctx, l) : el("span", { class: "fixed", text: l.shown || "" })), T ? testCell(ctx, l.off ? null : l) : null, el("td", { class: "per", colspan: "2" }, l.set ? perSelect(l) : l.perText || ""),
+      el("td", { class: "num" }, l.off ? el("span", { class: "mut", text: l.off }) : money(l.whole === null ? null : l.whole * 100, l.total)), tcell(l.off ? undefined : l.testWhole, l.whole, l.testReal, l.total, l.detail && l.detail.test), el("td", { class: "num mut psf", text: l.off || l.whole === null ? "" : perSfText(l.total, o.sf) }), el("td", { class: "num mut pc", text: l.off || l.whole === null || !o.cost || l.share === false ? "" : C.percent(l.total / o.cost, 1) }));
   }
   function timeRow(ctx, l, o) {
     function month(which, v) { return V.box(ctx, { id: l.id + "-" + which, kind: "number", v: v, label: l.name + ", " + which + " month", cls: "mo", wrong: function (x) { return x === "" ? null : Math.floor(x) !== x || x < 0 || x > o.timing.last ? "Whole months, 0 to " + o.timing.last + "." : null; }, set: function (x) { l.setTime(which, x); } }); }

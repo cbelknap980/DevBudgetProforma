@@ -8,7 +8,7 @@
   var STORE_KEY = (SITE.storage_prefix || "budget-app") + "-store";
   var OLD_STORE = SITE.legacy_prefix ? SITE.legacy_prefix + "-store" : "";
   /* tests, flipped marks and locks, and the undo history, each under a key of its own that an earlier version's page never reads */
-  var SIDE_KEY = (SITE.storage_prefix || "budget-app") + "-side", STEPS_KEY = (SITE.storage_prefix || "budget-app") + "-steps";
+  var SIDE_KEY = (SITE.storage_prefix || "budget-app") + "-side", STEPS_KEY = (SITE.storage_prefix || "budget-app") + "-steps", NOTES_KEY = (SITE.storage_prefix || "budget-app") + "-assumptions";
   var app = document.getElementById("app"), startup = document.getElementById("startup");
   var el = U.el;
   var index = null, loadProject = null, DATA = null, tabs = [], store = S.empty(), side = D.empty(), steps = D.emptyHistory(), storeNote = "", saveProblem = "", loading = "", loadSeq = 0;
@@ -52,15 +52,15 @@
     }
   }
   var FULL = "This browser would not save your last change: its storage is full or blocked. What is on screen is unchanged, but it will be lost when this window closes. Save a copy on How it works keeps it.";
-  function readSide() { try { return D.read(window.localStorage.getItem(SIDE_KEY)).side; } catch (e) { return side; } }
+  function readSide() { try { return D.read(window.localStorage.getItem(SIDE_KEY), window.localStorage.getItem(NOTES_KEY)).side; } catch (e) { return side; } }
   function readSteps() { try { return D.readHistory(window.localStorage.getItem(STEPS_KEY)); } catch (e) { return steps; } }
-  /** Change the tests, marks and locks. Like mutate: made to what the browser holds now. When storage is full the oldest undo steps go first. */
+  /** Change the tests, marks, typed assumptions and locks. Like mutate: made to what the browser holds now. When storage is full the oldest undo steps go first. */
   function mutateSide(fn) {
     var next = fn(saveProblem ? side : readSide());
     if (!next) return false;
     side = next;
     for (;;) {
-      try { window.localStorage.setItem(SIDE_KEY, JSON.stringify(next)); return true; }
+      try { var t = D.texts(next); window.localStorage.setItem(NOTES_KEY, t.notes); window.localStorage.setItem(SIDE_KEY, t.side); return true; }
       catch (e) { if (!trimSteps()) { saveProblem = FULL; return false; } }
     }
   }
@@ -83,11 +83,15 @@
     }
   }
   window.addEventListener("storage", function (e) {
-    if ((e.key === SIDE_KEY || e.key === STEPS_KEY) && DATA) { side = readSide(); steps = readSteps(); var f = document.activeElement; if (!(f && (f.tagName === "INPUT" || f.tagName === "TEXTAREA"))) render(); return; }
+    if ((e.key === SIDE_KEY || e.key === NOTES_KEY || e.key === STEPS_KEY) && DATA) { side = readSide(); steps = readSteps(); var f = document.activeElement; if (!(f && (f.tagName === "INPUT" || f.tagName === "TEXTAREA"))) render(); return; }
     if (e.key !== STORE_KEY || !DATA) return;
     store = readStorage();
-    var a = document.activeElement;
-    if (!(a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"))) { state.said = "Something was saved in another window and is now shown here."; render(); }
+    var a = document.activeElement, at = store.at[DATA.id];
+    /* another option put on screen over there is put on screen here at once, also with the cursor in a box: what is typed next goes to
+       the option the browser has open, so it has to be the one he sees. A name being typed is saved to its own option either way. */
+    var moved = !!at && !!state.optionAt && at !== state.optionAt && !state.naming;
+    if (moved) { state.raw = {}; state.bad = {}; state.testOpen = {}; state.typing = null; }
+    if (moved || !(a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"))) { state.said = "Something was saved in another window and is now shown here."; render(); }
   });
 
   // ---------------------------------------------------------------- projects
@@ -116,7 +120,7 @@
   function ownData(data, entry) {
     var D = JSON.parse(JSON.stringify(data)), P = window.BudgetPlan, like = P.start(D.deal, D.deal.rules), said = "Estimate. From " + data.names.project + ".";
     D.id = entry.id; D.own = true; D.names.project = D.project.name = D.project.phase = entry.name;
-    D.deal.plan = P.empty(like, said); D.deal.lines = null; D.deal.seed = null; D.deal.filled = P.borrowed(D.deal.plan, said); D.deal.comps = null; D.deal.seed_name = "Option 1"; D.deal.seed_note = ""; D.checks = []; D.previous = null; D.meta.as_of = null;
+    D.deal.plan = P.empty(like, said); D.deal.lines = null; D.deal.seed = null; D.deal.filled = P.borrowed(D.deal.plan, said); D.deal.sources = {}; D.deal.comps = null; D.deal.seed_name = "Option 1"; D.deal.seed_note = ""; D.checks = []; D.previous = null; D.meta.as_of = null;
     return D;
   }
   function open(data) {

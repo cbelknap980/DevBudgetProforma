@@ -26,7 +26,7 @@
       return el("tr", { "data-overrun": r.key }, el("td", null, r.item, r.est ? [" ", U.tag({ kind: "estimate", est: [{ t: r.item, v: r.base }], sum: r.base })] : null, el("div", { class: "sm mut", title: r.source, text: "Lands on " + (lands[r.lands_on] || r.lands_on) + (r.code ? " " + r.code : "") + ". " + r.status })), U.num(r.base), high ? U.num(r.high) : null);
     }).concat([el("tr", { class: "total" }, td("Priced risks in all"), U.num(O.all_base), high ? U.num(O.all_high) : null)]), "priced"),
       el("h4", { class: O.unpriced.length ? "qm" : null, text: "No price yet" }), O.unpriced.length ? el("div", { id: "unpriced" }, O.unpriced.map(function (u) { return el("div", { class: "act one unpriced" }, el("div", { class: "at" }, el("span", { class: "b", text: u.item }), u.note || u.source ? el("div", { class: "x", text: [u.note, u.source ? "From " + u.source + "." : ""].filter(Boolean).join(" ") }) : null)); })) : U.note("None on file."),
-      el("h4", { text: "A later sale" }), el("p", { class: "sm", id: "risk-month" }, "Each month adds ", U.usd(O.month_cost), " of interest and holding" + (O.rate_placeholder ? ", at a placeholder rate" : "") + ". ", sale && sale.months ? [sale.many ? [T.plan.dot(sale.tone), sale.option + " sells "] : "The sale date is ", U.days(sale.months, "month", "months") + " past the money plan", sale.later.cost !== undefined ? [", which costs ", U.usd(sale.later.cost), sale.rate !== null ? " at its own " + C.percent(sale.rate, 2) + " rate" : "", ". EAC leaves it out"] : null, ". "] : null, U.tabLink("Change the sale date", "schedule")));
+      el("h4", { text: "Sale date" }), el("p", { class: "sm", id: "risk-month" }, "Each month later adds ", U.usd(O.month_cost), " of interest and holding" + (O.rate_placeholder ? ", at a placeholder rate" : "") + ". ", sale && sale.months ? [sale.many ? [T.plan.dot(sale.tone), sale.option + " sells "] : "The sale date is ", U.days(Math.abs(sale.months), "month", "months") + (sale.months > 0 ? " past" : " before") + " the money plan", sale.later.cost !== undefined ? [sale.later.cost < 0 ? ", which saves " : ", which costs ", U.usd(Math.abs(sale.later.cost)), sale.rate !== null ? " at its own " + C.percent(sale.rate, 2) + " rate" : "", ". EAC leaves it out"] : null, ". "] : null, U.tabLink("Change the sale date", "schedule")));
   }
   function overCard(ctx) {
     var D = ctx.data, O = D.overruns, rows = O.over_lines.map(function (l) { return { where: "Contract line", name: l.code + " " + l.line, over: l.over, billed_over: l.billed_over }; });
@@ -149,7 +149,7 @@
         var result = null;
         var Sd = window.BudgetSide, before = ctx.side(), text = String(reader.result), copy = null;
         try { copy = (JSON.parse(text) || {}).side || null; } catch (err) { copy = null; }
-        ctx.mutate(function (s) { result = S.bringBack(s, text, function (p, there, here) { return Sd.differs(before, copy, p, there, here); }, function (p, name) { return Object.keys(Sd.testOf(before, p, name)).length + Object.keys(Sd.flipsOf(before, p, name)).length > 0; }); return result.ok ? result.store : null; });
+        ctx.mutate(function (s) { result = S.bringBack(s, text, function (p, there, here) { return Sd.differs(before, copy, p, there, here); }, function (p, name) { return Object.keys(Sd.testOf(before, p, name)).length + Object.keys(Sd.flipsOf(before, p, name)).length + Object.keys(Sd.notesOf(before, p, name)).length > 0; }); return result.ok ? result.store : null; });
         if (!result.ok) ctx.say(result.why);
         else {
           /* tests, marks and locks come back beside the options they belong to; a lock already here stays as it is */
@@ -171,7 +171,7 @@
       reader.readAsText(f);
       e.target.value = "";
     } });
-    return U.box("copies", { title: "Save a copy, Bring back a copy" }, el("p", { class: "sm mut", text: "A copy is a file with every option with its test values and marks, every note, done mark, Budget lock and project you added: " + C.plural(count, "option", "options") + " and " + C.plural(store.notes.length, "note", "notes") + " now. Bring back a copy adds to what is here and replaces nothing." }),
+    return U.box("copies", { title: "Save a copy, Bring back a copy" }, el("p", { class: "sm mut", text: "A copy is a file with every option with its test values, marks and assumptions, every note, done mark, Budget lock and project you added: " + C.plural(count, "option", "options") + " and " + C.plural(store.notes.length, "note", "notes") + " now. Bring back a copy adds to what is here and replaces nothing." }),
       el("div", { class: "cardbar" }, U.button("Save a copy", function () { saveFile("development-budget-proforma-copy-" + ctx.today() + ".json", S.copyText(ctx.store(), stamp(), window.BudgetSide.forCopy(ctx.side()))); ctx.say("A copy was saved to your downloads."); ctx.render(); }, "btn"),
         U.button("Bring back a copy", function () { document.getElementById("copy-file").click(); }, "btn"), file));
   }

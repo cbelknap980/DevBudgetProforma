@@ -297,12 +297,13 @@
     return out;
   }
   /** The published starting plan of a project: deal is the data file's own part. Its lines, when it carries them, are the inputs broken out. */
-  /** The option with each test value in place of its line's number, and nothing else changed. test: { line id or "price": value },
-   *  each in the basis its line has now. A value for a line that is gone is left out. */
+  /** The option with each test value in place of its own number, and nothing else changed. test: { line id, "price" or "f-" and a
+   *  field's key: value }, each in the basis its line has now. Another number of units puts the closing months back on the pattern. A value for a line that is gone is left out. */
   function withTest(p, test) {
     var out = clone(p);
     Object.keys(test || {}).forEach(function (k) {
       if (k === "price") out.price = test[k];
+      else if (k.slice(0, 2) === "f-") { out[k.slice(2)] = test[k]; if (k === "f-units") delete out.close; }
       else out.lines.forEach(function (l) { if (l.id === k) l.v = test[k]; });
     });
     return out;
@@ -347,9 +348,10 @@
   }
   function start(deal, cfg) { var p = deal.plan || upgrade(deal.seed, cfg, deal.filled); return deal.lines ? Object.assign({}, p, { lines: clone(deal.lines) }) : p; }
   /** A new line in a group: no amount, on the group's first basis. */
-  function newLine(p, g, cfg) {
-    var k = 1, id; while (p.lines.some(function (l) { return l.id === (id = g + "-" + k); })) k++;
-    id = g + "-" + k;
+  /** A new line in a group, under the first free id. used: ids that something is still kept under (words typed on a line since removed,
+   *  a test, a mark), so a new line never picks up what belonged to another. root: what the id starts with, when it is not the group. */
+  function newLine(p, g, cfg, used, root) {
+    var k = 1, id, taken = used || {}; do { id = (root || g) + "-" + k++; } while (taken[id] || p.lines.some(function (l) { return l.id === id; }));
     return line(id, g, "New line", 0, groupOf(cfg, g).per[0]);
   }
   var OWN = ["units", "sf", "price", "land_owed", "loan_override"];

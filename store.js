@@ -251,8 +251,8 @@
   }
 
   /** The text of a copy file: every option, every note and every done mark. The key and the pick stay in the browser.
-   *  side: what is kept beside the options (tests, flipped marks, locks), as BudgetSide.forCopy gives it. An option that only follows
-   *  the published numbers holds nothing to keep, unless a test or a mark is kept beside it: then its name goes under `following`, a key
+   *  side: what is kept beside the options (tests, flipped marks, typed assumptions, locks), as BudgetSide.forCopy gives it. An option that only follows
+   *  the published numbers holds nothing to keep, unless a test, a mark or a typed assumption is kept beside it: then its name goes under `following`, a key
    *  an earlier version of the page does not read, so that page never brings back an option with no inputs. */
   function copyText(store, now, side) {
     var options = {}, following = {}, out;
@@ -260,8 +260,8 @@
       var l = store.options[p].filter(function (o) { return !o.follows; });
       if (l.length) options[p] = l;
     });
-    /* every option with a test or a mark goes in: one that is not written out above is listed by name, also when the browser keeps no option for it yet */
-    if (side) ["tests", "flips"].forEach(function (k) {
+    /* every option with a test, a mark or a typed assumption goes in: one that is not written out above is listed by name, also when the browser keeps no option for it yet */
+    if (side) ["tests", "flips", "notes"].forEach(function (k) {
       if (isObject(side[k])) Object.keys(side[k]).forEach(function (p) { Object.keys(side[k][p]).forEach(function (name) {
         if (!(options[p] || []).some(function (o) { return o.name === name; }) && (following[p] || []).indexOf(name) < 0) (following[p] = following[p] || []).push(name);
       }); });

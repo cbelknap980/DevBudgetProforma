@@ -1,5 +1,5 @@
 /* What the browser keeps beside the options, under keys of its own: the test of each option, the fixed or variable marks the owner
-   flipped, the locks on Budget lines, and the undo history. None of it is part of an option's inputs, so an option that follows the
+   flipped, the assumptions typed beside a line, the locks on Budget lines, and the undo history. None of it is part of an option's inputs, so an option that follows the
    published numbers still follows them with a test, a flip or a lock on, and a page of an earlier version never reads or writes it.
    Pure functions: nothing here touches the page or the browser's storage, so every one is unit tested (tests/side.test.js). */
 (function (root) {
@@ -8,9 +8,11 @@
 
   function isObject(x) { return !!x && typeof x === "object" && !Array.isArray(x); }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
-  function empty() { return { schema: SCHEMA, tests: {}, flips: {}, locks: {} }; }
+  function empty() { return { schema: SCHEMA, tests: {}, flips: {}, notes: {}, locks: {} }; }
   function emptyHistory() { return { schema: SCHEMA, steps: {} }; }
   function value(v) { return typeof v === "number" ? isFinite(v) : typeof v === "string" && v.trim() !== ""; }
+
+  function words(v) { return typeof v === "string" && v.trim() !== ""; }
 
   /** Two levels down, project then option, keeping only what check lets through. */
   function cleanTwo(raw, check) {
@@ -35,14 +37,21 @@
     });
     return out;
   }
-  function shape(raw) { return { schema: SCHEMA, tests: cleanTwo(raw.tests, value), flips: cleanTwo(raw.flips, function (v) { return KINDS[v] === 1; }), locks: cleanLocks(raw.locks) }; }
-  /** Stored text into a safe shape. Never throws. Text that cannot be read opens empty and says so. */
-  function read(text) {
-    if (text === null || text === undefined || text === "") return { side: empty(), unreadable: false };
-    var raw; try { raw = JSON.parse(text); } catch (e) { raw = null; }
-    if (!isObject(raw) || raw.schema !== SCHEMA) return { side: empty(), unreadable: true };
-    return { side: shape(raw), unreadable: false };
+  function shape(raw) { return { schema: SCHEMA, tests: cleanTwo(raw.tests, value), flips: cleanTwo(raw.flips, function (v) { return KINDS[v] === 1; }), notes: cleanTwo(raw.notes, words), locks: cleanLocks(raw.locks) }; }
+  /** Stored text into a safe shape. Never throws. Text that cannot be read opens empty and says so. noteText: the typed assumptions,
+   *  which the browser keeps under a key of their own, since a page of an earlier version writes the first one back without them. */
+  function read(text, noteText) {
+    var out = { side: empty(), unreadable: false }, raw, own;
+    if (text !== null && text !== undefined && text !== "") {
+      try { raw = JSON.parse(text); } catch (e) { raw = null; }
+      if (!isObject(raw) || raw.schema !== SCHEMA) out.unreadable = true; else out.side = shape(raw);
+    }
+    try { own = JSON.parse(noteText || "null"); } catch (e) { own = null; }
+    if (isObject(own) && own.schema === SCHEMA) out.side.notes = cleanTwo(own.notes, words);
+    return out;
   }
+  /** The two texts the browser keeps: the typed assumptions apart from the rest. */
+  function texts(side) { var rest = clone(side), notes = rest.notes; delete rest.notes; return { side: JSON.stringify(rest), notes: JSON.stringify({ schema: SCHEMA, notes: notes || {} }) }; }
 
   // ---------------------------------------------------------------- tests and flipped marks, by project and option
   function at(side, part, p, o) { return clone((side[part][p] || {})[o] || {}); }
@@ -61,7 +70,17 @@
   /** The marks the owner flipped: { line id: "fixed" or "variable" }. */
   function flipsOf(side, p, o) { return at(side, "flips", p, o); }
   function setFlip(side, p, o, line, kind) { return put(side, "flips", p, o, line, KINDS[kind] ? kind : null); }
-  /** Put a whole test and set of flips on an option, as Undo and Reset do. */
+  /** What the owner typed beside a line, by the same keys as the test: { line id or "price": text }. No number is ever read from it. */
+  function notesOf(side, p, o) { return at(side, "notes", p, o); }
+  function setNote(side, p, o, key, text) { return put(side, "notes", p, o, key, words(text) ? String(text) : null); }
+  function setNotes(side, p, o, notes) {
+    var out = clone(side);
+    out.notes[p] = out.notes[p] || {};
+    if (isObject(notes) && Object.keys(notes).length) out.notes[p][o] = clone(notes); else delete out.notes[p][o];
+    if (!Object.keys(out.notes[p]).length) delete out.notes[p];
+    return out;
+  }
+  /** Put a whole test and set of flips on an option, as Undo and Reset do. What was typed beside the lines stays. */
   function setBoth(side, p, o, test, flips) {
     var out = clone(side);
     [["tests", test], ["flips", flips]].forEach(function (x) {
@@ -74,20 +93,22 @@
 
   // ---------------------------------------------------------------- what happens to them when an option or a project changes
   function moveKey(group, p, from, to) { if (group[p] && group[p][from] !== undefined && from !== to) { group[p][to] = group[p][from]; delete group[p][from]; } }
-  function renameOption(side, p, from, to) { var out = clone(side); moveKey(out.tests, p, from, to); moveKey(out.flips, p, from, to); return out; }
-  /** A copy of an option starts with the same test and the same marks. */
-  function copyOption(side, p, from, to) { return setBoth(side, p, to, testOf(side, p, from), flipsOf(side, p, from)); }
-  /** Take an option's test and marks out, and hand them back for Delete's own Undo. */
-  function takeOption(side, p, o) { return { side: setBoth(side, p, o, null, null), gone: { test: testOf(side, p, o), flips: flipsOf(side, p, o) } }; }
-  function giveOption(side, p, o, gone) { return gone ? setBoth(side, p, o, gone.test, gone.flips) : side; }
+  function renameOption(side, p, from, to) { var out = clone(side); moveKey(out.tests, p, from, to); moveKey(out.flips, p, from, to); moveKey(out.notes, p, from, to); return out; }
+  /** A copy of an option starts with the same test, the same marks and the same typed assumptions. */
+  function copyOption(side, p, from, to) { return setNotes(setBoth(side, p, to, testOf(side, p, from), flipsOf(side, p, from)), p, to, notesOf(side, p, from)); }
+  /** A test saved as an option of its own: the new one takes the marks and the assumptions and carries no test, and the test leaves the first. */
+  function moveTest(side, p, from, to) { return clearTest(setNotes(setBoth(side, p, to, null, flipsOf(side, p, from)), p, to, notesOf(side, p, from)), p, from); }
+  /** Take an option's test, marks and assumptions out, and hand them back for Delete's own Undo. */
+  function takeOption(side, p, o) { return { side: setNotes(setBoth(side, p, o, null, null), p, o, null), gone: { test: testOf(side, p, o), flips: flipsOf(side, p, o), notes: notesOf(side, p, o) } }; }
+  function giveOption(side, p, o, gone) { return gone ? setNotes(setBoth(side, p, o, gone.test, gone.flips), p, o, gone.notes) : side; }
   function takeProject(side, p) {
-    var out = clone(side), gone = { tests: out.tests[p] || null, flips: out.flips[p] || null, locks: out.locks[p] || null };
-    delete out.tests[p]; delete out.flips[p]; delete out.locks[p];
+    var out = clone(side), gone = { tests: out.tests[p] || null, flips: out.flips[p] || null, notes: out.notes[p] || null, locks: out.locks[p] || null };
+    delete out.tests[p]; delete out.flips[p]; delete out.notes[p]; delete out.locks[p];
     return { side: out, gone: gone };
   }
   function giveProject(side, p, gone) {
     var out = clone(side);
-    if (gone) ["tests", "flips", "locks"].forEach(function (k) { if (gone[k]) out[k][p] = clone(gone[k]); });
+    if (gone) ["tests", "flips", "notes", "locks"].forEach(function (k) { if (gone[k]) out[k][p] = clone(gone[k]); });
     return out;
   }
 
@@ -115,19 +136,21 @@
   }
 
   // ---------------------------------------------------------------- copies
-  /** What goes in Save a copy: tests, marks and locks. The history stays in the browser. */
-  function forCopy(side) { return { schema: SCHEMA, tests: clone(side.tests), flips: clone(side.flips), locks: clone(side.locks) }; }
-  /** Does an option in a copy carry a test or marks other than the option here? Bring back uses it, so a copy is not dropped for
-   *  having the same name and inputs when only its test differs. */
+  /** What goes in Save a copy: tests, marks, typed assumptions and locks. The history stays in the browser. */
+  function forCopy(side) { return { schema: SCHEMA, tests: clone(side.tests), flips: clone(side.flips), notes: clone(side.notes), locks: clone(side.locks) }; }
+  /** Does an option in a copy carry a test, marks or typed assumptions other than the option here? Bring back uses it, so a copy is not dropped for
+   *  having the same name and inputs when only these differ. */
   function differs(side, copy, p, there, here) {
     var c = shape(isObject(copy) ? copy : {});
-    return JSON.stringify([testOf(c, p, there), flipsOf(c, p, there)]) !== JSON.stringify([testOf(side, p, here), flipsOf(side, p, here)]);
+    function all(s, o) { return JSON.stringify([testOf(s, p, o), flipsOf(s, p, o), notesOf(s, p, o)].map(sorted)); }
+    return all(c, there) !== all(side, here);
   }
-  /** Add a copy's tests, marks and locks. map: [[project, the option's name in the copy, its name here]] for the options that were
+  function sorted(x) { var out = {}; Object.keys(x).sort().forEach(function (k) { out[k] = x[k]; }); return out; }
+  /** Add a copy's tests, marks, typed assumptions and locks. map: [[project, the option's name in the copy, its name here]] for the options that were
    *  added. A lock already here stays as it is. */
   function bring(side, copy, map) {
     var c = shape(isObject(copy) ? copy : {}), out = clone(side);
-    (map || []).forEach(function (m) { out = setBoth(out, m[0], m[2], testOf(c, m[0], m[1]), flipsOf(c, m[0], m[1])); });
+    (map || []).forEach(function (m) { out = setNotes(setBoth(out, m[0], m[2], testOf(c, m[0], m[1]), flipsOf(c, m[0], m[1])), m[0], m[2], notesOf(c, m[0], m[1])); });
     Object.keys(c.locks).forEach(function (p) { Object.keys(c.locks[p]).forEach(function (k) { if (!(out.locks[p] || {})[k]) (out.locks[p] = out.locks[p] || {})[k] = c.locks[p][k]; }); });
     return out;
   }
@@ -197,6 +220,15 @@
   /** Take the last step back. now: the option as it is, kept so Redo can return to it. Null when there is nothing to take back. */
   function undo(history, p, o, now) { return turn(history, p, o, now, "undo", "redo"); }
   function redo(history, p, o, now) { return turn(history, p, o, now, "redo", "undo"); }
+  /** The open step of a box taken out again, with its picture of before: { history, snap }, or null where that box has none open.
+   *  For a value that turned out to be refused: what was typed on the way to it counts for nothing, so it is not a step either.
+   *  redo: what could be redone before that step cleared it, put back. */
+  function cancel(history, p, o, box, redo) {
+    var s = clone(stepsOf(history, p, o)), last = s.undo[s.undo.length - 1];
+    if (!box || !last || !last.open || last.box !== box) return null;
+    s.undo.pop(); s.redo = clone(redo || []);
+    return { history: withSteps(history, p, o, s), snap: cleanSnap(last) };
+  }
   /** What the two buttons would do next: { undo: the step's name or null, redo: the same }. */
   function next(history, p, o) {
     var s = stepsOf(history, p, o), u = s.undo[s.undo.length - 1], r = s.redo[s.redo.length - 1];
@@ -221,10 +253,10 @@
   }
 
   var api = { SCHEMA: SCHEMA, STEPS: STEPS, empty: empty, emptyHistory: emptyHistory, read: read, readHistory: readHistory,
-    testOf: testOf, setTest: setTest, clearTest: clearTest, flipsOf: flipsOf, setFlip: setFlip, setBoth: setBoth,
+    testOf: testOf, setTest: setTest, clearTest: clearTest, flipsOf: flipsOf, setFlip: setFlip, setBoth: setBoth, notesOf: notesOf, setNote: setNote, setNotes: setNotes, moveTest: moveTest, texts: texts,
     renameOption: renameOption, copyOption: copyOption, takeOption: takeOption, giveOption: giveOption, takeProject: takeProject, giveProject: giveProject,
     locksOf: locksOf, lock: lock, unlock: unlock, settle: settle, lockText: lockText, forCopy: forCopy, differs: differs, bring: bring,
-    stepsOf: stepsOf, record: record, seal: seal, undo: undo, redo: redo, next: next, renameSteps: renameSteps, takeSteps: takeSteps, giveSteps: giveSteps,
+    stepsOf: stepsOf, record: record, seal: seal, undo: undo, redo: redo, cancel: cancel, next: next, renameSteps: renameSteps, takeSteps: takeSteps, giveSteps: giveSteps,
     takeProjectSteps: takeProjectSteps, giveProjectSteps: giveProjectSteps, dropOldest: dropOldest };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.BudgetSide = api;
